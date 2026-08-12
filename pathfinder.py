@@ -29,8 +29,8 @@ except ImportError:
     sys.exit("[-] Missing dependency: pip install requests")
 
 PROG = "pathfinder"
-VERSION = "0.1.0"
-UA = "pathfinder/0.1 (research; authorized use only)"
+VERSION = "0.2.0"
+UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0"
 
 # ----------------------------------------------------------- tech stacks
 
@@ -69,7 +69,7 @@ TECH_PATHS = {
         "/server-status", "/server-info",
     ],
     "apache_default": [
-        "/server-status", "/server-info", "/.htaccess",
+        "/server-status", "/server-info", ".htaccess",
         "/.htpasswd",
     ],
 }
@@ -87,6 +87,33 @@ TECH_SIGNS = {
 EXTENSIONS = ["", ".bak", ".old", ".php", ".html", ".txt", ".json",
               ".xml", ".zip", ".tar.gz", ".sql", ".log", ".conf",
               ".swp", "~", ".orig"]
+
+# ----------------------------------------- open server / admin panels
+
+OPEN_PORTS = {
+    3306: "MySQL", 5432: "PostgreSQL", 6379: "Redis",
+    27017: "MongoDB", 9200: "Elasticsearch", 11211: "Memcached",
+    8080: "HTTP-Alt", 8443: "HTTPS-Alt", 9090: "HTTP-Alt",
+    6443: "Kubernetes-API", 2375: "Docker", 2376: "Docker-TLS",
+    5601: "Kibana", 3000: "Grafana/Node", 8001: "HTTP-Alt",
+    8888: "HTTP-Alt", 9443: "HTTPS-Alt", 2181: "ZooKeeper",
+    9092: "Kafka", 15672: "RabbitMQ-UI",
+}
+
+ADMIN_PANELS = [
+    "/phpmyadmin/", "/adminer.php", "/adminer/",
+    "/grafana/", "/kibana/", "/app/kibana/",
+    "/kibana/app/discover", "/prometheus/",
+    "/jenkins/", "/jenkins/login",
+    "/sonarqube/", "/dashboard/",
+    "/cockpit/", "/portainer/",
+    "/admin/", "/administrator/", "/manager/html",
+    "/solr/", "/admin/console",
+    "/.kibana/", "/_plugin/head/",
+    "/api/health", "/api/status", "/api/v1/info",
+    "/graphql", "/swagger-ui.html", "/swagger/",
+    "/docs/", "/redoc/",
+]
 
 # ----------------------------------------------------------- discovery
 
@@ -206,6 +233,110 @@ def check_path(base_url, path, session):
     return None
 
 
+def detect_404(base_url, session):
+    """Request a random path to fingerprint the custom 404 page."""
+    import hashlib
+    nonce = hashlib.md5(str(time.time()).encode()).hexdigest()[:12]
+    url = f"{base_url}/__pf_nonexistent_{nonce}__"
+    try:
+        r = session.get(url, timeout=6, verify=False, allow_redirects=True)
+        title_match = re.search(r"<title[^>]*>(.*?)</title>", r.text, re.S | re.I)
+        title = title_match.group(1).strip()[:60] if title_match else ""
+        return {"status": r.status_code, "size": len(r.content),
+                "body_hash": hashlib.md5(r.content).hexdigest(), "title": title}
+    except Exception:
+        return None
+
+
+def dork_search(base_url, domain):
+    """Use search engines to find indexed pages on the target."""
+    paths = set()
+    searchers = [
+        ("https://www.google.com/search?q=site:{d}&num=50&start={n}", range(0, 150, 50)),
+        ("https://search.brave.com/search?q=site:{d}&source=web", [0]),
+    ]
+    for url_template, offsets in searchers:
+        for start in offsets:
+            try:
+                url = url_template.format(d=domain, n=start)
+                r = requests.get(url, headers={
+                    "User-Agent": UA,
+                    "Accept-Language": "en-US,en;q=0.9",
+                }, timeout=10, verify=False)
+                if r.status_code != 200:
+                    continue
+                for m in re.finditer(rf'https?://{re.escape(domain)}(/[^\s"\'<>?#]+)', r.text):
+                    path = urllib.parse.urlparse(m.group(1)).path
+                    if path and len(path) > 1 and not path.endswith(('.css', '.js', '.png', '.jpg')):
+                        paths.add(path)
+                time.sleep(1)
+            except Exception:
+                continue
+    return paths
+
+
+def scan_open_services(base_url, session):
+    """Scan common ports and check for exposed admin panels."""
+    host = urllib.parse.urlparse(base_url).hostname
+    found_services = []
+
+    import socket
+    def check_port(port):
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s.settimeout(2)
+        try:
+            s.connect((host, port))
+            return port
+        except Exception:
+            return None
+        finally:
+            s.close()
+
+    with ThreadPoolExecutor(max_workers=20) as pool:
+        futures = {pool.submit(check_port, p): p for p in OPEN_PORTS}
+        for fut in as_completed(futures):
+            result = fut.result()
+            if result:
+                svc = OPEN_PORTS[result]
+                found_services.append({"port": result, "service": svc})
+
+    for svc in found_services:
+        if "HTTP" in svc["service"] or svc["port"] in (3000, 5601, 8001, 8888, 9443):
+            for panel in ADMIN_PANELS:
+                try:
+                    r = session.get(
+                        f"{base_url.rsplit(':', 1)[0]}:{svc['port']}{panel}" if ":" not in base_url.split("//")[1]
+                        else f"https://{host}:{svc['port']}{panel}",
+                        timeout=5, verify=False, allow_redirects=True,
+                    )
+                    if r.status_code in (200, 301, 302, 401):
+                        svc.setdefault("panels", []).append(panel)
+                except Exception:
+                    pass
+
+    return found_services
+
+
+def recursive_dir_exploit(found_paths):
+    """If a directory is found, generate sub-paths to explore."""
+    DIR_SUBS = [
+        "config", "backup", "uploads", "admin", "debug", "test",
+        "old", "new", "data", "temp", "cache", "logs", "api",
+        "users", "accounts", "files", "images", "static",
+        "assets", "scripts", "styles", "docs", "help",
+        "robots.txt", ".env", ".git/HEAD", "web.config",
+        "server-status", "server-info", "package.json",
+        "composer.json", "Makefile", "Dockerfile",
+    ]
+    dirs = set()
+    for path, status, _ in found_paths:
+        if status in (200, 301, 302) and path.endswith("/"):
+            for sub in DIR_SUBS:
+                dirs.add(path + sub)
+                dirs.add(path + sub + "/")
+    return dirs
+
+
 # --------------------------------------------------------------- fuzzer
 
 class Pathfinder:
@@ -225,6 +356,11 @@ class Pathfinder:
         self.last_request = 0
         self.crawl_count = 0
         self._crawled = set()
+        self._dork = False
+        self._scan_ports = False
+        self._no_dedup = False
+        self.not_found = None
+        self.open_services = []
 
     def _throttle(self):
         elapsed = time.time() - self.last_request
@@ -277,6 +413,15 @@ class Pathfinder:
         print(f"\n[*] Target: {self.base_url}")
         print(f"[*] Max depth: {self.max_depth}, Threads: {self.threads}, Rate: {self.rate}/s\n")
 
+        # Phase 0: 404 fingerprinting
+        print("[*] Phase 0: Fingerprinting custom 404...")
+        self.not_found = detect_404(self.base_url, self.session)
+        if self.not_found:
+            print(f"[+] Custom 404 detected: status={self.not_found['status']} "
+                  f"size={self.not_found['size']}b title='{self.not_found['title']}'")
+        else:
+            print("[+] No custom 404 detected (server returns real errors)")
+
         # Phase 1: Seed from standard endpoints
         seeds = {"/robots.txt", "/sitemap.xml", "/.env", "/.git/config",
                  "/.git/HEAD", "/favicon.ico", "/crossdomain.xml",
@@ -288,19 +433,28 @@ class Pathfinder:
         seeds |= parse_sitemap(self.base_url)
         print(f"[+] {len(seeds)} seed paths from standard endpoints")
 
-        # Phase 3: Check seeds
+        # Phase 3: Search engine dorking
+        domain = urllib.parse.urlparse(self.base_url).hostname
+        if getattr(self, '_dork', False) and domain:
+            print("[*] Phase 2a: Search engine dorking...")
+            dork_paths = dork_search(self.base_url, domain)
+            seeds |= dork_paths
+            print(f"[+] {len(dork_paths)} paths from search engines")
+
+        # Phase 4: Check seeds
         print("[*] Phase 2: Checking seed paths...")
         found_seeds = self._check_batch(seeds)
         print(f"[+] {len(found_seeds)} paths found from seeds")
 
-        # Phase 4: Crawl found pages and extract tech
+        # Phase 5: Crawl found pages and extract tech
         print("[*] Phase 3: Crawling discovered pages...")
         all_paths = set(seeds)
         tech = set()
 
         for depth in range(self.max_depth):
             new_paths = set()
-            to_crawl = [p for p in found_seeds if p not in self._crawled]
+            to_crawl = [p[0] if isinstance(p, tuple) else p
+                        for p in found_seeds if (p[0] if isinstance(p, tuple) else p) not in self._crawled]
             print(f"    depth {depth + 1}: crawling {len(to_crawl)} pages...")
 
             with ThreadPoolExecutor(max_workers=self.threads) as pool:
@@ -313,7 +467,6 @@ class Pathfinder:
                         pass
                     self._crawled.add(futures[fut])
 
-            # fingerprint tech from crawled pages
             for p in list(self._crawled)[:20]:
                 r = self._get(p)
                 if r:
@@ -325,7 +478,7 @@ class Pathfinder:
             if not new_paths:
                 break
 
-        # Phase 5: Generate tech-specific paths
+        # Phase 6: Generate tech-specific paths
         print("[*] Phase 4: Generating framework-specific paths...")
         tech_paths = set()
         for t in tech:
@@ -333,20 +486,59 @@ class Pathfinder:
                 tech_paths |= set(TECH_PATHS[t])
         print(f"[+] {len(tech_paths)} paths from detected tech: {', '.join(sorted(tech)) or 'none'}")
 
-        # Phase 6: Mutate all discovered paths
-        print("[*] Phase 5: Mutating discovered paths...")
+        # Phase 7: Recursive dir mutation
+        print("[*] Phase 5: Recursive directory exploration...")
+        dir_paths = recursive_dir_exploit(found_seeds)
+        print(f"[+] {len(dir_paths)} sub-paths from discovered directories")
+
+        # Phase 8: Mutate all discovered paths
+        print("[*] Phase 6: Mutating discovered paths...")
         mutations = set()
         for p in all_paths | {s[0] if isinstance(s, tuple) else s for s in found_seeds}:
             mutations |= mutate(p)
         mutations |= tech_paths
+        mutations |= dir_paths
         print(f"[+] {len(mutations)} paths to check after mutation")
 
-        # Phase 7: Check all mutations
-        print("[*] Phase 6: Checking mutations...")
+        # Phase 9: Check all mutations
+        print("[*] Phase 7: Checking mutations...")
         found_mutations = self._check_batch(mutations)
         print(f"[+] {len(found_mutations)} additional paths found")
 
-        return sorted(set(found_seeds) | set(found_mutations), key=lambda x: x[0]), sorted(tech)
+        # Phase 10: Open service scan
+        open_services = []
+        if getattr(self, '_scan_ports', False):
+            print("[*] Phase 8: Scanning for open services...")
+            open_services = scan_open_services(self.base_url, self.session)
+            for svc in open_services:
+                panels = svc.get("panels", [])
+                panel_str = f" panels={panels}" if panels else ""
+                print(f"    port {svc['port']}: {svc['service']}{panel_str}")
+            print(f"[+] {len(open_services)} open services found")
+
+        all_results = sorted(set(found_seeds) | set(found_mutations), key=lambda x: x[0])
+
+        # Phase 11: Custom 404 filtering
+        if self.not_found and not getattr(self, '_no_dedup', False):
+            before = len(all_results)
+            all_results = [r for r in all_results
+                           if not (r[1] == self.not_found['status']
+                                   and str(r[2]) == str(self.not_found['size']))]
+            filtered = before - len(all_results)
+            if filtered:
+                print(f"[+] Filtered {filtered} SPA catch-all / custom-404 responses")
+
+        # Phase 12: Content-length dedup
+        if not getattr(self, '_no_dedup', False):
+            size_groups = {}
+            for r in all_results:
+                size_groups.setdefault(r[2], []).append(r)
+            for size, items in list(size_groups.items()):
+                if len(items) >= 5 and size != "?":
+                    print(f"[!] SPA catch-all: {len(items)} paths return same size ({size}b) — marking as noisy")
+
+        self.open_services = open_services
+        return all_results, sorted(tech)
 
     def _check_batch(self, paths):
         results = []
@@ -388,10 +580,17 @@ def mutate(path):
 
 # ------------------------------------------------------------------ report
 
-def render(results, tech, verbose=False):
+def render(results, tech, verbose=False, open_services=None):
     print(f"\n  pathfinder — {len(results)} paths discovered"
           f" (tech: {', '.join(tech) or 'unknown'})")
     print("  " + "-" * 56)
+
+    # Group by size for SPA detection
+    size_groups = {}
+    for path, status, size in results:
+        size_groups.setdefault(size, []).append(path)
+    spa_sizes = {s for s, paths in size_groups.items()
+                 if len(paths) >= 5 and s != "?"}
 
     by_status = {}
     for path, status, size in results:
@@ -402,10 +601,10 @@ def render(results, tech, verbose=False):
         marker = "!" if status in (200, 201) else "~" if status in (301, 302, 307, 308) else "-"
         for path, size in sorted(items):
             sz = f" ({size}b)" if size != "?" else ""
+            spa = " [SPA]" if size in spa_sizes else ""
             if verbose or status in (200, 201, 403):
-                print(f"    [{marker}] {status} {path}{sz}")
+                print(f"    [{marker}] {status} {path}{sz}{spa}")
 
-    # summary
     interesting = [p for p, s, _ in results if s in (200, 201, 403)]
     redirects = [p for p, s, _ in results if s in (301, 302, 307, 308)]
     if interesting:
@@ -414,6 +613,13 @@ def render(results, tech, verbose=False):
             print(f"      {p}")
     if redirects:
         print(f"  [~] Redirects: {len(redirects)}")
+
+    if open_services:
+        print(f"\n  [OPEN SERVICES]")
+        for svc in open_services:
+            panels = svc.get("panels", [])
+            panel_str = f" -> {panels}" if panels else ""
+            print(f"    {svc['port']}/tcp  {svc['service']}{panel_str}")
 
 
 # ------------------------------------------------------------------ main
@@ -435,6 +641,12 @@ def main():
                         help="per-request timeout in seconds")
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="show all status codes (default: only 200/403)")
+    parser.add_argument("--dork", action="store_true",
+                        help="use search engines to find indexed pages")
+    parser.add_argument("--scan-ports", action="store_true",
+                        help="scan common ports for open services and admin panels")
+    parser.add_argument("--no-dedup", action="store_true",
+                        help="disable SPA catch-all filtering")
     parser.add_argument("--json", action="store_true",
                         help="emit JSON report")
     parser.add_argument("-o", "--output", default="pathfinder-report.json",
@@ -455,6 +667,9 @@ def main():
     """)
 
     pf = Pathfinder(base_url, args.depth, args.threads, args.rate, args.timeout)
+    pf._dork = args.dork
+    pf._scan_ports = args.scan_ports
+    pf._no_dedup = args.no_dedup
 
     try:
         results, tech = pf.run()
@@ -468,6 +683,8 @@ def main():
             "paths_found": len(results),
             "tech": tech,
             "results": [{"path": p, "status": s, "size": sz} for p, s, sz in results],
+            "open_services": getattr(pf, 'open_services', []),
+            "custom_404": getattr(pf, 'not_found', None),
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "requests_made": pf.crawl_count,
         }
@@ -475,7 +692,7 @@ def main():
             json.dump(report, f, indent=2)
         print(f"\n[*] JSON report saved to {args.output}")
     else:
-        render(results, tech, args.verbose)
+        render(results, tech, args.verbose, open_services=getattr(pf, 'open_services', []))
 
     print(f"\n[*] Requests made: {pf.crawl_count}")
     print("[*] Paths only — verify manually before acting on anything.")
