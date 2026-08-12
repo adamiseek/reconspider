@@ -272,32 +272,6 @@ class Pathfinder:
                     links |= extract_links(jr.text, self.base_url + js_path)
         return links
 
-def mutate(path):
-    """Generate mutated versions of a discovered path."""
-    mutations = set()
-    base = path.rstrip("/")
-    parent = base.rsplit("/", 1)[0] + "/" if "/" in base else "/"
-
-    # extension mutations on the file itself
-    if "." not in base.split("/")[-1]:
-        for ext in EXTENSIONS[1:]:
-            mutations.add(base + ext)
-    else:
-        for ext in EXTENSIONS[1:]:
-            mutations.add(base.rsplit(".", 1)[0] + ext)
-
-    # directory listing of parent
-    mutations.add(parent)
-
-    # common sibling files
-    name = base.split("/")[-1].split(".")[0] if base.split("/")[-1] else ""
-    if name:
-        for ext in [".bak", ".old", ".sql", ".zip", ".log", ".txt",
-                    ".orig", ".swp", "~", ".php", ".conf"]:
-            mutations.add(parent + name + ext)
-
-    return mutations
-
     def run(self):
         """Main discovery loop."""
         print(f"\n[*] Target: {self.base_url}")
@@ -362,7 +336,7 @@ def mutate(path):
         # Phase 6: Mutate all discovered paths
         print("[*] Phase 5: Mutating discovered paths...")
         mutations = set()
-        for p in all_paths | set(found_seeds):
+        for p in all_paths | {s[0] if isinstance(s, tuple) else s for s in found_seeds}:
             mutations |= mutate(p)
         mutations |= tech_paths
         print(f"[+] {len(mutations)} paths to check after mutation")
@@ -386,6 +360,30 @@ def mutate(path):
                     with self.found_lock:
                         self.found.append(result)
         return results
+
+
+def mutate(path):
+    """Generate mutated versions of a discovered path."""
+    mutations = set()
+    base = path.rstrip("/")
+    parent = base.rsplit("/", 1)[0] + "/" if "/" in base else "/"
+
+    if "." not in base.split("/")[-1]:
+        for ext in EXTENSIONS[1:]:
+            mutations.add(base + ext)
+    else:
+        for ext in EXTENSIONS[1:]:
+            mutations.add(base.rsplit(".", 1)[0] + ext)
+
+    mutations.add(parent)
+
+    name = base.split("/")[-1].split(".")[0] if base.split("/")[-1] else ""
+    if name:
+        for ext in [".bak", ".old", ".sql", ".zip", ".log", ".txt",
+                    ".orig", ".swp", "~", ".php", ".conf"]:
+            mutations.add(parent + name + ext)
+
+    return mutations
 
 
 # ------------------------------------------------------------------ report
