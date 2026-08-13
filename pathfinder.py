@@ -95,13 +95,16 @@ EXTENSIONS = ["", ".bak", ".old", ".php", ".html", ".txt", ".json",
 # ----------------------------------------- open server / admin panels
 
 OPEN_PORTS = {
-    3306: "MySQL", 5432: "PostgreSQL", 6379: "Redis",
-    27017: "MongoDB", 9200: "Elasticsearch", 11211: "Memcached",
-    8080: "HTTP-Alt", 8443: "HTTPS-Alt", 9090: "HTTP-Alt",
-    6443: "Kubernetes-API", 2375: "Docker", 2376: "Docker-TLS",
-    5601: "Kibana", 3000: "Grafana/Node", 8001: "HTTP-Alt",
-    8888: "HTTP-Alt", 9443: "HTTPS-Alt", 2181: "ZooKeeper",
-    9092: "Kafka", 15672: "RabbitMQ-UI",
+    21: "FTP", 22: "SSH", 25: "SMTP", 53: "DNS",
+    80: "HTTP", 443: "HTTPS", 110: "POP3", 143: "IMAP",
+    445: "SMB", 993: "IMAPS", 995: "POP3S", 1433: "MSSQL",
+    1521: "Oracle", 3306: "MySQL", 3389: "RDP", 5432: "PostgreSQL",
+    6379: "Redis", 27017: "MongoDB", 9200: "Elasticsearch",
+    11211: "Memcached", 8080: "HTTP-Alt", 8443: "HTTPS-Alt",
+    9090: "HTTP-Alt", 6443: "Kubernetes-API", 2375: "Docker",
+    2376: "Docker-TLS", 5601: "Kibana", 3000: "Grafana/Node",
+    8001: "HTTP-Alt", 8888: "HTTP-Alt", 9443: "HTTPS-Alt",
+    2181: "ZooKeeper", 9092: "Kafka", 15672: "RabbitMQ-UI",
 }
 
 ADMIN_PANELS = [
