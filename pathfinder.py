@@ -471,7 +471,7 @@ class Pathfinder:
             print("[+] No custom 404 detected (server returns real errors)")
 
         # Phase 1: Seed from standard endpoints
-        seeds = {"/robots.txt", "/sitemap.xml", "/.env", "/.git/config",
+        seeds = {"/", "/robots.txt", "/sitemap.xml", "/.env", "/.git/config",
                  "/.git/HEAD", "/favicon.ico", "/crossdomain.xml",
                  "/sitemap_index.xml", "/wp-login.php", "/.htaccess"}
 
