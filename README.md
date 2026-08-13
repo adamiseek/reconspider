@@ -36,6 +36,11 @@ every discovered path with common extensions and traversal patterns.
   the target
 - **Open port scan** (`--scan-ports`) — checks common ports for running
   services and admin panels
+- **Sensitive file detection** — checks 80+ paths across 8 categories:
+  env (`.env`, `.env.local`), git (`.git/HEAD`, `.git/config`), config
+  (`wp-config.php.bak`, `settings.py`), backup (`dump.sql`, `backup.zip`),
+  ssh (`.ssh/id_rsa`), debug (`phpinfo.php`, `server-status`), logs
+  (`access.log`, `debug.log`), and source (`README.md`, `Dockerfile`)
 - **Vulnerability detection** (`--vuln`) — finds parameters from query links
   and forms (POST + CSRF-token aware), then tests for reflected **XSS**
   (tag/attribute/script contexts), **SQLi** (error-based, boolean-blind,

@@ -33,7 +33,7 @@ except ImportError:
     sys.exit("[-] Missing dependency: pip install requests")
 
 PROG = "reconspider"
-VERSION = "0.6.0"
+VERSION = "0.6.1"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0"
 
 # ----------------------------------------------------------- tech stacks
@@ -121,6 +121,63 @@ ADMIN_PANELS = [
     "/graphql", "/swagger-ui.html", "/swagger/",
     "/docs/", "/redoc/",
 ]
+
+# --------------------------------------------------------- sensitive files
+
+SENSITIVE_FILES = {
+    "env": [
+        "/.env", "/.env.local", "/.env.production", "/.env.staging",
+        "/.env.development", "/.env.backup", "/.env.old", "/env.php",
+        "/env.bak", "/.env.sample",
+    ],
+    "git": [
+        "/.git/config", "/.git/HEAD", "/.gitignore", "/.gitattributes",
+    ],
+    "config": [
+        "/config.php", "/config.php.bak", "/config.php~", "/config.php.old",
+        "/config.yml", "/config.json", "/config.xml", "/config.ini",
+        "/settings.py", "/database.yml", "/database.yml.bak",
+        "/application.yml", "/application.properties",
+        "/wp-config.php", "/wp-config.php.bak", "/wp-config.php~",
+        "/wp-config.php.old", "/wp-config.php.dist",
+        "/configuration.php", "/configuration.php.bak",
+        "/settings.php", "/settings.php.bak",
+    ],
+    "backup": [
+        "/backup/", "/backups/", "/dump.sql", "/dump.sql.gz",
+        "/database.sql", "/database.sql.gz", "/db.sql", "/db.sql.gz",
+        "/backup.sql", "/backup.tar.gz", "/backup.zip",
+        "/site.tar.gz", "/site.zip", "/www.zip", "/www.tar.gz",
+        "/wwwroot.zip", "/public_html.zip",
+    ],
+    "ssh": [
+        "/.ssh/", "/.ssh/id_rsa", "/.ssh/authorized_keys",
+        "/.ssh/id_rsa.pub", "/.ssh/config",
+    ],
+    "debug": [
+        "/phpinfo.php", "/info.php", "/test.php", "/debug/", "/trace/",
+        "/server-status", "/server-info", "/_profiler/", "/_profiler/phpinfo",
+        "/elmah.axd", "/trace.axd",
+    ],
+    "logs": [
+        "/access.log", "/error.log", "/debug.log", "/app.log",
+        "/application.log", "/system.log", "/nginx/access.log",
+        "/apache2/access.log", "/logs/access.log", "/logs/error.log",
+        "/var/log/", "/proc/self/environ",
+    ],
+    "source": [
+        "/.git/HEAD", "/README.md", "/README", "/CHANGELOG.md",
+        "/package.json", "/composer.json", "/Gemfile", "/requirements.txt",
+        "/Dockerfile", "/docker-compose.yml", "/docker-compose.yaml",
+        "/Makefile", "/Vagrantfile", "/.travis.yml", "/.github/",
+        "/.gitlab-ci.yml",
+    ],
+    "sensitive_dirs": [
+        "/admin/", "/administrator/", "/phpmyadmin/", "/adminer.php",
+        "/manager/", "/console/", "/debug/", "/test/", "/staging/",
+        "/dev/", "/_dev/", "/beta/", "/tmp/", "/temp/",
+    ],
+}
 
 # ----------------------------------------------------------- discovery
 
@@ -408,6 +465,7 @@ class Pathfinder:
         self.not_found = None
         self.open_services = []
         self.vulns = []
+        self.sensitive = []
 
     def _throttle(self):
         elapsed = time.time() - self.last_request
@@ -588,6 +646,18 @@ class Pathfinder:
             for size, items in list(size_groups.items()):
                 if len(items) >= 5 and size != "?":
                     print(f"[!] SPA catch-all: {len(items)} paths return same size ({size}b) — marking as noisy")
+
+        # Phase 13: Sensitive file check
+        self.sensitive = []
+        print("[*] Phase 8: Checking for exposed sensitive files...")
+        self.sensitive = check_sensitive_files(self.base_url, self.session,
+                                               self.not_found, self._throttle, self._count)
+        if self.sensitive:
+            print(f"[+] {len(self.sensitive)} sensitive files found:")
+            for path, status, category in sorted(self.sensitive):
+                print(f"    [{category}] {path} ({status})")
+        else:
+            print("[+] No sensitive files detected")
 
         # Phase 13: Vulnerability detection
         self.vulns = []
@@ -1109,6 +1179,48 @@ def load_custom_payloads(path):
     return payloads
 
 
+# -------------------------------------------------------- sensitive files
+
+def check_sensitive_files(base_url, session, not_found=None, throttle=None, on_request=None):
+    """Check for exposed sensitive files. Returns list of (path, status, category)."""
+    found = []
+    all_paths = []
+    for category, paths in SENSITIVE_FILES.items():
+        for path in paths:
+            all_paths.append((path, category))
+
+    with ThreadPoolExecutor(max_workers=10) as pool:
+        futures = {}
+        for path, category in all_paths:
+            url = base_url.rstrip("/") + path
+            futures[pool.submit(_check_sensitive, url, session, not_found, throttle, on_request)] = (path, category)
+        for fut in as_completed(futures):
+            path, category = futures[fut]
+            result = fut.result()
+            if result:
+                found.append((path, result, category))
+    return found
+
+
+def _check_sensitive(url, session, not_found, throttle, on_request):
+    """Check if a sensitive file is actually accessible."""
+    try:
+        if throttle:
+            throttle()
+        r = session.get(url, timeout=6, verify=False, allow_redirects=False)
+        if on_request:
+            on_request()
+        if r.status_code in (200, 201) and len(r.content) > 0:
+            if not_found:
+                if (r.status_code == not_found['status']
+                        and len(r.content) == not_found['size']):
+                    return None
+            return r.status_code
+    except Exception:
+        pass
+    return None
+
+
 def detect_vulns(base_url, results, session, throttle=None, on_request=None,
                   custom_xss=None):
     """Run XSS, SQLi, open redirect, SSRF checks. Returns list."""
@@ -1193,7 +1305,7 @@ def detect_vulns(base_url, results, session, throttle=None, on_request=None,
 
 # ------------------------------------------------------------------ report
 
-def _write_html_report(path, target, results, tech, vulns, open_services, requests_made):
+def _write_html_report(path, target, results, tech, vulns, open_services, sensitive, requests_made):
     """Generate a self-contained HTML report."""
     severity_colors = {
         "DEFAULT-CREDS": "#d32f2f", "SQLi": "#e65100", "SSRF": "#b71c1c",
@@ -1214,6 +1326,13 @@ def _write_html_report(path, target, results, tech, vulns, open_services, reques
     svc_rows = []
     for svc in open_services:
         svc_rows.append(f"<tr><td>{svc['port']}/tcp</td><td>{svc['service']}</td></tr>")
+    sens_rows = []
+    for sens_path, status, category in sensitive:
+        color = {"env": "#d32f2f", "ssh": "#b71c1c", "git": "#e65100",
+                 "config": "#f57f17", "backup": "#ff6f00", "debug": "#ff8f00",
+                 "logs": "#ffc107"}.get(category, "#666")
+        badge = f'<span style="background:{color};color:#fff;padding:2px 8px;border-radius:4px;font-size:12px">{category}</span>'
+        sens_rows.append(f"<tr><td>{badge}</td><td>{sens_path}</td><td>{status}</td></tr>")
     now = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
     html = f"""<!DOCTYPE html>
 <html><head><meta charset="utf-8"><title>reconspider — {target}</title>
@@ -1234,12 +1353,14 @@ th {{ background: #f5f5f5 }} tr:nth-child(even) {{ background: #fafafa }}
 <table><tr><th>Severity</th><th>Method</th><th>Endpoint</th><th>Detail</th><th>Status</th></tr>{''.join(vuln_rows) or '<tr><td colspan="5">None found</td></tr>'}</table>
 <h2>Open services</h2>
 <table><tr><th>Port</th><th>Service</th></tr>{''.join(svc_rows) or '<tr><td colspan="2">None scanned</td></tr>'}</table>
+<h2>Sensitive files</h2>
+<table><tr><th>Category</th><th>Path</th><th>Status</th></tr>{''.join(sens_rows) or '<tr><td colspan="3">None found</td></tr>'}</table>
 </body></html>"""
     with open(path, "w") as f:
         f.write(html)
 
 
-def render(results, tech, verbose=False, open_services=None, vulns=None):
+def render(results, tech, verbose=False, open_services=None, vulns=None, sensitive=None):
     print(f"\n  reconspider — {len(results)} paths discovered"
           f" (tech: {', '.join(tech) or 'unknown'})")
     print("  " + "-" * 56)
@@ -1280,6 +1401,11 @@ def render(results, tech, verbose=False, open_services=None, vulns=None):
             panels = svc.get("panels", [])
             panel_str = f" -> {panels}" if panels else ""
             print(f"    {svc['port']}/tcp  {svc['service']}{panel_str}")
+
+    if sensitive:
+        print(f"\n  [SENSITIVE FILES]")
+        for path, status, category in sorted(sensitive):
+            print(f"    [{category}] {path} ({status})")
 
     if vulns:
         print(f"\n  [VULNERABILITIES]")
@@ -1396,6 +1522,8 @@ def main():
                         for p, s, sz, t in results],
             "open_services": getattr(pf, 'open_services', []),
             "vulns": getattr(pf, 'vulns', []),
+            "sensitive": [{"path": p, "status": s, "category": c}
+                          for p, s, c in getattr(pf, 'sensitive', [])],
             "custom_404": getattr(pf, 'not_found', None),
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             "requests_made": pf.crawl_count,
@@ -1408,13 +1536,15 @@ def main():
         _write_html_report(args.html, base_url, results, tech,
                            getattr(pf, 'vulns', []),
                            getattr(pf, 'open_services', []),
+                           getattr(pf, 'sensitive', []),
                            pf.crawl_count)
         print(f"\n[*] HTML report saved to {args.html}")
 
     if not args.json and not args.html:
         render(results, tech, args.verbose,
                open_services=getattr(pf, 'open_services', []),
-               vulns=getattr(pf, 'vulns', []))
+               vulns=getattr(pf, 'vulns', []),
+               sensitive=getattr(pf, 'sensitive', []))
 
     print(f"\n[*] Requests made: {pf.crawl_count}")
     print("[*] Paths only — verify manually before acting on anything.")
