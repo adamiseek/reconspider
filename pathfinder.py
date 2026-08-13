@@ -14,8 +14,10 @@ requests real paths on a live server — it is noisy by nature.
 """
 
 import argparse
+import ipaddress
 import json
 import re
+import socket
 import sys
 import time
 import urllib.parse
@@ -25,6 +27,8 @@ from threading import Lock
 
 try:
     import requests
+    import urllib3
+    urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 except ImportError:
     sys.exit("[-] Missing dependency: pip install requests")
 
@@ -630,7 +634,9 @@ def main():
         description="pathfinder — wordlist-free directory and content discovery.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    parser.add_argument("url", help="target URL (e.g. https://example.com)")
+    parser.add_argument("-u", "--url", help="target URL (e.g. https://example.com)")
+    parser.add_argument("positional", nargs="?", metavar="URL",
+                        help=argparse.SUPPRESS)
     parser.add_argument("-d", "--depth", type=int, default=3,
                         help="max crawl recursion depth")
     parser.add_argument("-t", "--threads", type=int, default=10,
@@ -653,9 +659,18 @@ def main():
                         help="output file for JSON report")
     args = parser.parse_args()
 
-    base_url = args.url.rstrip("/")
+    url = args.url or args.positional
+    if not url:
+        parser.error("target URL required (e.g. -u https://example.com)")
+    base_url = url.rstrip("/")
     if not base_url.startswith(("http://", "https://")):
         base_url = "http://" + base_url
+    host = urllib.parse.urlparse(base_url).hostname
+
+    try:
+        is_ip = bool(ipaddress.ip_address(host))
+    except ValueError:
+        is_ip = False
 
     print(r"""
   ___  __  ________   ______ _   _ _____ _   _ ______ _____
@@ -665,6 +680,20 @@ def main():
   / /\ \  |____) / . \  _| |_| |\  |_| |_| |\  | |____ ____) |
  /_/  \_\ |_____/_/ \_\|_____|_| \_|_____|_| \_|______|_____/
     """)
+
+    print(f"[*] Target: {base_url}")
+    if is_ip:
+        try:
+            domain = socket.gethostbyaddr(host)[0]
+            print(f"[*] Resolved domain: {domain}")
+        except socket.herror:
+            print("[*] No reverse DNS record for this IP")
+    else:
+        try:
+            ip = socket.gethostbyname(host)
+            print(f"[*] Resolved IP: {ip}")
+        except socket.gaierror:
+            print("[*] Could not resolve hostname")
 
     pf = Pathfinder(base_url, args.depth, args.threads, args.rate, args.timeout)
     pf._dork = args.dork

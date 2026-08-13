@@ -26,21 +26,30 @@ every discovered path with common extensions and traversal patterns.
 ## Usage
 
 ```sh
-# basic scan
-python3 pathfinder.py https://example.com
+# basic scan — that's all you need
+python3 pathfinder.py -u https://example.com
+
+# scan by IP — pathfinder reverse-resolves and prints the domain
+python3 pathfinder.py -u http://192.168.1.10
 
 # deeper crawl, more threads
-python3 pathfinder.py https://example.com -d 3 -t 20
+python3 pathfinder.py -u https://example.com -d 5 -t 20
 
 # slow and stealthy
-python3 pathfinder.py https://example.com -r 2 --timeout 10
+python3 pathfinder.py -u https://example.com -r 2
 
 # show all status codes (default: only 200/403)
-python3 pathfinder.py https://example.com --verbose
+python3 pathfinder.py -u https://example.com -v
+
+# extra discovery: search-engine dorking + port scan
+python3 pathfinder.py -u https://example.com --dork --scan-ports
 
 # JSON output
-python3 pathfinder.py https://example.com --json
+python3 pathfinder.py -u https://example.com --json
 ```
+
+Default settings (depth 3, 10 threads, 10 req/s) are tuned for a quick but
+useful scan — just pass `-u` and go.
 
 ## How it works
 
