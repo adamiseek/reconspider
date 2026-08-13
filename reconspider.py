@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-pathfinder — wordlist-free directory and content discovery.
+reconspider — wordlist-free web recon and vulnerability scanner.
 
 Crawls the target to learn its own structure, then fuzzes based on what it
 finds. Extracts links from HTML/JS/CSS, parses robots.txt and sitemap.xml,
@@ -32,7 +32,7 @@ try:
 except ImportError:
     sys.exit("[-] Missing dependency: pip install requests")
 
-PROG = "pathfinder"
+PROG = "reconspider"
 VERSION = "0.5.0"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0"
 
@@ -1007,7 +1007,7 @@ def detect_vulns(base_url, results, session, throttle=None, on_request=None):
 # ------------------------------------------------------------------ report
 
 def render(results, tech, verbose=False, open_services=None, vulns=None):
-    print(f"\n  pathfinder — {len(results)} paths discovered"
+    print(f"\n  reconspider — {len(results)} paths discovered"
           f" (tech: {', '.join(tech) or 'unknown'})")
     print("  " + "-" * 56)
 
@@ -1059,7 +1059,7 @@ def render(results, tech, verbose=False, open_services=None, vulns=None):
 def main():
     parser = argparse.ArgumentParser(
         prog=PROG,
-        description="pathfinder — wordlist-free directory and content discovery.",
+        description="reconspider — wordlist-free web recon and vulnerability scanner.",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
     parser.add_argument("-u", "--url", help="target URL (e.g. https://example.com)")

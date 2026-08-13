@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Tests for pathfinder — run with: python3 -m unittest test_pathfinder"""
+"""Tests for reconspider — run with: python3 -m unittest test_reconspider"""
 
 import unittest
 import sys
 sys.path.insert(0, ".")
 
-from pathfinder import extract_links, extract_js_routes, parse_robots, mutate, TECH_PATHS, TECH_SIGNS
+from reconspider import extract_links, extract_js_routes, parse_robots, mutate, TECH_PATHS, TECH_SIGNS
 
 
 class TestExtractLinks(unittest.TestCase):
@@ -90,7 +90,7 @@ class TestMutate(unittest.TestCase):
 
 class TestCheckPath(unittest.TestCase):
     def test_returns_four_tuple_with_title(self):
-        from pathfinder import check_path
+        from reconspider import check_path
 
         class FakeResp:
             status_code = 200
@@ -111,7 +111,7 @@ class TestCheckPath(unittest.TestCase):
         self.assertEqual(result[3], "Admin Panel")
 
     def test_head_blocked_falls_back_to_get(self):
-        from pathfinder import check_path
+        from reconspider import check_path
 
         class FakeResp:
             status_code = 200
@@ -129,7 +129,7 @@ class TestCheckPath(unittest.TestCase):
         self.assertEqual(result[3], "Fell back")
 
     def test_no_title_when_disabled(self):
-        from pathfinder import check_path
+        from reconspider import check_path
 
         class FakeResp:
             status_code = 200
@@ -149,18 +149,18 @@ class TestCheckPath(unittest.TestCase):
 
 class TestAuthAndCookies(unittest.TestCase):
     def test_cookie_parsed(self):
-        from pathfinder import Pathfinder
+        from reconspider import Pathfinder
         pf = Pathfinder("https://example.com", cookie="sessionid=abc123; theme=dark")
         self.assertEqual(pf.session.cookies.get("sessionid"), "abc123")
         self.assertEqual(pf.session.cookies.get("theme"), "dark")
 
     def test_basic_auth_parsed(self):
-        from pathfinder import Pathfinder
+        from reconspider import Pathfinder
         pf = Pathfinder("https://example.com", auth="admin:s3cret")
         self.assertEqual(pf.session.auth, ("admin", "s3cret"))
 
     def test_host_header_set(self):
-        from pathfinder import Pathfinder
+        from reconspider import Pathfinder
         pf = Pathfinder("http://1.2.3.4", host_header="example.com")
         self.assertEqual(pf.session.headers.get("Host"), "example.com")
 
@@ -212,7 +212,7 @@ class FakeVulnSession:
 
 class TestVulnScan(unittest.TestCase):
     def setUp(self):
-        from pathfinder import (inject_param, find_params, check_xss,
+        from reconspider import (inject_param, find_params, check_xss,
                                 check_sqli_error, check_sqli_boolean,
                                 check_sqli_union, check_sqli_time)
         self.inject_param = inject_param
@@ -277,7 +277,7 @@ class TestVulnScan(unittest.TestCase):
         self.assertIsNone(self.check_sqli_union(self.s, "http://x/plain", "id", "GET"))
 
     def test_find_params_forms_and_links(self):
-        from pathfinder import find_params
+        from reconspider import find_params
         class R:
             status_code = 200
             text = ("<form action='/login' method='POST'>"
@@ -293,7 +293,7 @@ class TestVulnScan(unittest.TestCase):
         self.assertIn(("http://x/login", "username", "POST"), keys)
 
     def test_find_params_captures_hidden_csrf(self):
-        from pathfinder import find_params
+        from reconspider import find_params
         class R:
             status_code = 200
             text = ("<form action='/login' method='POST'>"

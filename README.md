@@ -1,6 +1,6 @@
-# pathfinder
+# reconspider
 
-Wordlist-free directory and content discovery. No hardcoded paths — it
+Wordlist-free web recon and vulnerability scanner. No hardcoded paths — it
 builds its own from the target.
 
 Crawls the site to learn its structure, then fuzzes based on what it finds.
@@ -51,40 +51,40 @@ every discovered path with common extensions and traversal patterns.
 
 ```sh
 # basic scan — that's all you need
-python3 pathfinder.py -u https://example.com
+python3 reconspider.py -u https://example.com
 
-# scan by IP — pathfinder reverse-resolves and prints the domain
-python3 pathfinder.py -u http://192.168.1.10
+# scan by IP — reconspider reverse-resolves and prints the domain
+python3 reconspider.py -u http://192.168.1.10
 
 # deeper crawl, more threads
-python3 pathfinder.py -u https://example.com -d 5 -t 20
+python3 reconspider.py -u https://example.com -d 5 -t 20
 
 # slow and stealthy
-python3 pathfinder.py -u https://example.com -r 2
+python3 reconspider.py -u https://example.com -r 2
 
 # show all status codes (default: only 200/403)
-python3 pathfinder.py -u https://example.com -v
+python3 reconspider.py -u https://example.com -v
 
 # extra discovery: search-engine dorking + port scan
-python3 pathfinder.py -u https://example.com --dork --scan-ports
+python3 reconspider.py -u https://example.com --dork --scan-ports
 
 # disable SPA catch-all dedup (if the filter is hiding real content)
-python3 pathfinder.py -u https://example.com --no-dedup
+python3 reconspider.py -u https://example.com --no-dedup
 
 # authenticated scan (cookie + basic auth)
-python3 pathfinder.py -u https://example.com --cookie "sessionid=abc123" --auth "admin:s3cret"
+python3 reconspider.py -u https://example.com --cookie "sessionid=abc123" --auth "admin:s3cret"
 
 # scan IPs of virtual-hosted sites (Host header override)
-python3 pathfinder.py -u http://1.2.3.4 --host example.com
+python3 reconspider.py -u http://1.2.3.4 --host example.com
 
 # vulnerability scan: XSS + SQLi on discovered params
-python3 pathfinder.py -u https://example.com --vuln
+python3 reconspider.py -u https://example.com --vuln
 
 # skip <title> lookups (fewer requests)
-python3 pathfinder.py -u https://example.com --no-title
+python3 reconspider.py -u https://example.com --no-title
 
-# JSON report (default file: pathfinder-report.json)
-python3 pathfinder.py -u https://example.com --json -o report.json
+# JSON report (default file: reconspider-report.json)
+python3 reconspider.py -u https://example.com --json -o report.json
 ```
 
 ### All options
@@ -106,7 +106,7 @@ python3 pathfinder.py -u https://example.com --json -o report.json
 | `--auth` | — | HTTP basic auth `user:pass` |
 | `--host` | — | Override Host header (scan IPs of vhost sites) |
 | `--json` | off | Emit JSON report |
-| `-o, --output` | `pathfinder-report.json` | JSON report output file |
+| `-o, --output` | `reconspider-report.json` | JSON report output file |
 
 Default settings (depth 3, 10 threads, 10 req/s) are tuned for a quick but
 useful scan — just pass `-u` and go.
@@ -134,7 +134,7 @@ useful scan — just pass `-u` and go.
 ## Example output
 
 ```
-  pathfinder — 23 paths discovered (tech: wordpress)
+  reconspider — 23 paths discovered (tech: wordpress)
   --------------------------------------------------------
     [!] 200 /admin/ (4321b) — Log In
     [!] 200 /wp-login.php (2100b) — Log In ‹ Example Blog
@@ -167,7 +167,7 @@ pip install requests
 ## Tests
 
 ```sh
-python3 -m unittest test_pathfinder -v
+python3 -m unittest test_reconspider -v
 ```
 
 ## Roadmap
