@@ -234,7 +234,7 @@ def check_path(base_url, path, session, throttle=None, want_title=True,
     """Check if a path exists. Returns (path, status, size, title).
 
     HEAD first (cheap), falls back to GET when HEAD is blocked. For hits
-    (200/201/403) a follow-up GET grabs the page <title> for triage.
+    (200/201/401/403) a follow-up GET grabs the page <title> for triage.
     """
     url = base_url.rstrip("/") + path
     title = ""
@@ -246,9 +246,9 @@ def check_path(base_url, path, session, throttle=None, want_title=True,
                        verify=False, allow_redirects=False)
             if on_request:
                 on_request()
-            if r.status_code not in (200, 201, 301, 302, 307, 308, 403):
+            if r.status_code not in (200, 201, 301, 302, 307, 308, 401, 403):
                 return None
-            if want_title and r.status_code in (200, 201, 403):
+            if want_title and r.status_code in (200, 201, 401, 403):
                 if throttle:
                     throttle()
                 g = session.get(url, headers={"User-Agent": UA}, timeout=6,
@@ -651,10 +651,10 @@ def render(results, tech, verbose=False, open_services=None):
             sz = f" ({size}b)" if size != "?" else ""
             t = f" — {title}" if title else ""
             spa = " [SPA]" if size in spa_sizes else ""
-            if verbose or status in (200, 201, 403):
+            if verbose or status in (200, 201, 401, 403):
                 print(f"    [{marker}] {status} {path}{sz}{t}{spa}")
 
-    interesting = [p for p, s, _, _ in results if s in (200, 201, 403)]
+    interesting = [p for p, s, _, _ in results if s in (200, 201, 401, 403)]
     redirects = [p for p, s, _, _ in results if s in (301, 302, 307, 308)]
     if interesting:
         print(f"\n  [+] Accessible: {len(interesting)}")
