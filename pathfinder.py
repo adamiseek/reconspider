@@ -33,7 +33,7 @@ except ImportError:
     sys.exit("[-] Missing dependency: pip install requests")
 
 PROG = "pathfinder"
-VERSION = "0.2.0"
+VERSION = "0.3.0"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0"
 
 # ----------------------------------------------------------- tech stacks
@@ -142,9 +142,11 @@ def extract_links(html, base_url):
         if p.path:
             paths.add(p.path)
 
-    # API-style paths in quotes
-    for m in re.finditer(r'''['"`](\/(?:api|v[0-9]|graphql|rest)[\/][^'"`\s]{2,})['"`]''', html):
-        paths.add(m.group(1))
+    # API-style paths in quotes (query strings stripped via urlparse)
+    for m in re.finditer(r'''['"`]([^'"`\s]+)['"`]''', html):
+        p = urllib.parse.urlparse(m.group(1))
+        if p.path and re.match(r'^/(?:api|v\d|graphql|rest)/', p.path):
+            paths.add(p.path)
 
     return paths
 
@@ -224,16 +226,38 @@ def fingerprint_tech(response, html=""):
     return detected
 
 
-def check_path(base_url, path, session):
-    """HEAD request to check if a path exists. Returns (path, status, size)."""
+def check_path(base_url, path, session, throttle=None, want_title=True,
+               on_request=None):
+    """Check if a path exists. Returns (path, status, size, title).
+
+    HEAD first (cheap), falls back to GET when HEAD is blocked. For hits
+    (200/201/403) a follow-up GET grabs the page <title> for triage.
+    """
     url = base_url.rstrip("/") + path
-    try:
-        r = session.head(url, headers={"User-Agent": UA}, timeout=6,
-                         verify=False, allow_redirects=False)
-        if r.status_code in (200, 201, 301, 302, 307, 308, 403):
-            return (path, r.status_code, r.headers.get("Content-Length", "?"))
-    except Exception:
-        pass
+    title = ""
+    for method in (session.head, session.get):
+        try:
+            if throttle:
+                throttle()
+            r = method(url, headers={"User-Agent": UA}, timeout=6,
+                       verify=False, allow_redirects=False)
+            if on_request:
+                on_request()
+            if r.status_code not in (200, 201, 301, 302, 307, 308, 403):
+                return None
+            if want_title and r.status_code in (200, 201, 403):
+                if throttle:
+                    throttle()
+                g = session.get(url, headers={"User-Agent": UA}, timeout=6,
+                                verify=False, allow_redirects=True)
+                if on_request:
+                    on_request()
+                m = re.search(r"<title[^>]*>(.*?)</title>", g.text, re.S | re.I)
+                title = m.group(1).strip()[:60] if m else ""
+            return (path, r.status_code,
+                    r.headers.get("Content-Length", "?"), title)
+        except Exception:
+            continue
     return None
 
 
@@ -344,7 +368,8 @@ def recursive_dir_exploit(found_paths):
 # --------------------------------------------------------------- fuzzer
 
 class Pathfinder:
-    def __init__(self, base_url, max_depth=3, threads=10, rate=10, timeout=8):
+    def __init__(self, base_url, max_depth=3, threads=10, rate=10, timeout=8,
+                 cookie=None, auth=None, host_header=None):
         self.base_url = base_url.rstrip("/")
         self.max_depth = max_depth
         self.threads = threads
@@ -356,6 +381,16 @@ class Pathfinder:
         self.session = requests.Session()
         self.session.verify = False
         self.session.headers.update({"User-Agent": UA})
+        if cookie:
+            from http.cookies import SimpleCookie
+            sc = SimpleCookie()
+            sc.load(cookie)
+            for k, m in sc.items():
+                self.session.cookies.set(k, m.value)
+        if auth:
+            self.session.auth = tuple(auth.split(":", 1)) if ":" in auth else (auth, "")
+        if host_header:
+            self.session.headers["Host"] = host_header
         self.delay = 1.0 / rate if rate > 0 else 0
         self.last_request = 0
         self.crawl_count = 0
@@ -363,6 +398,7 @@ class Pathfinder:
         self._dork = False
         self._scan_ports = False
         self._no_dedup = False
+        self._no_title = False
         self.not_found = None
         self.open_services = []
 
@@ -390,7 +426,12 @@ class Pathfinder:
             return None
         self.visited.add(path)
         self._throttle()
-        return check_path(self.base_url, path, self.session)
+        return check_path(self.base_url, path, self.session,
+                          throttle=self._throttle,
+                          want_title=not self._no_title,
+                          on_request=lambda: self._count())
+    def _count(self):
+        self.crawl_count += 1
 
     def discover_from_page(self, path):
         """Crawl a page, extract links and tech info."""
@@ -591,26 +632,27 @@ def render(results, tech, verbose=False, open_services=None):
 
     # Group by size for SPA detection
     size_groups = {}
-    for path, status, size in results:
+    for path, status, size, _ in results:
         size_groups.setdefault(size, []).append(path)
     spa_sizes = {s for s, paths in size_groups.items()
                  if len(paths) >= 5 and s != "?"}
 
     by_status = {}
-    for path, status, size in results:
-        by_status.setdefault(status, []).append((path, size))
+    for path, status, size, title in results:
+        by_status.setdefault(status, []).append((path, size, title))
 
     for status in sorted(by_status.keys()):
         items = by_status[status]
         marker = "!" if status in (200, 201) else "~" if status in (301, 302, 307, 308) else "-"
-        for path, size in sorted(items):
+        for path, size, title in sorted(items):
             sz = f" ({size}b)" if size != "?" else ""
+            t = f" — {title}" if title else ""
             spa = " [SPA]" if size in spa_sizes else ""
             if verbose or status in (200, 201, 403):
-                print(f"    [{marker}] {status} {path}{sz}{spa}")
+                print(f"    [{marker}] {status} {path}{sz}{t}{spa}")
 
-    interesting = [p for p, s, _ in results if s in (200, 201, 403)]
-    redirects = [p for p, s, _ in results if s in (301, 302, 307, 308)]
+    interesting = [p for p, s, _, _ in results if s in (200, 201, 403)]
+    redirects = [p for p, s, _, _ in results if s in (301, 302, 307, 308)]
     if interesting:
         print(f"\n  [+] Accessible: {len(interesting)}")
         for p in sorted(interesting):
@@ -653,6 +695,11 @@ def main():
                         help="scan common ports for open services and admin panels")
     parser.add_argument("--no-dedup", action="store_true",
                         help="disable SPA catch-all filtering")
+    parser.add_argument("--no-title", action="store_true",
+                        help="skip <title> lookups (fewer requests)")
+    parser.add_argument("--cookie", help="session cookie(s), e.g. 'sessionid=abc123'")
+    parser.add_argument("--auth", help="HTTP basic auth 'user:pass'")
+    parser.add_argument("--host", help="override Host header (scan IPs of vhost sites)")
     parser.add_argument("--json", action="store_true",
                         help="emit JSON report")
     parser.add_argument("-o", "--output", default="pathfinder-report.json",
@@ -695,10 +742,12 @@ def main():
         except socket.gaierror:
             print("[*] Could not resolve hostname")
 
-    pf = Pathfinder(base_url, args.depth, args.threads, args.rate, args.timeout)
+    pf = Pathfinder(base_url, args.depth, args.threads, args.rate, args.timeout,
+                    cookie=args.cookie, auth=args.auth, host_header=args.host)
     pf._dork = args.dork
     pf._scan_ports = args.scan_ports
     pf._no_dedup = args.no_dedup
+    pf._no_title = args.no_title
 
     try:
         results, tech = pf.run()
@@ -711,7 +760,8 @@ def main():
             "target": base_url,
             "paths_found": len(results),
             "tech": tech,
-            "results": [{"path": p, "status": s, "size": sz} for p, s, sz in results],
+            "results": [{"path": p, "status": s, "size": sz, "title": t}
+                        for p, s, sz, t in results],
             "open_services": getattr(pf, 'open_services', []),
             "custom_404": getattr(pf, 'not_found', None),
             "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),

@@ -18,8 +18,16 @@ every discovered path with common extensions and traversal patterns.
   Next.js, Joomla from headers and HTML, then generates framework-specific paths
 - **404 fingerprinting** — learns the target's 404 page and filters out
   false positives before checking
+- **Page titles** — every 200/201/403 hit gets its `<title>` fetched so you
+  can triage results without opening each URL (disable with `--no-title`)
+- **HEAD→GET fallback** — uses fast HEAD requests, falls back to GET when a
+  server blocks HEAD
 - **SPA catch-all filtering** — detects single-page-apps that return 200 for
   every path and de-duplicates them (disable with `--no-dedup`)
+- **Session support** — authenticated scans with `--cookie` and basic auth
+  via `--auth`
+- **Host header override** (`--host`) — scan an IP while targeting a
+  virtual-hosted site
 - **Path mutation** — every discovered path gets variants: `.bak`, `.old`,
   `.php`, `.sql`, `.zip`, `.swp`, `~`, sibling files, parent directories
 - **Recursive directory exploitation** — expands found directories with
@@ -58,6 +66,15 @@ python3 pathfinder.py -u https://example.com --dork --scan-ports
 # disable SPA catch-all dedup (if the filter is hiding real content)
 python3 pathfinder.py -u https://example.com --no-dedup
 
+# authenticated scan (cookie + basic auth)
+python3 pathfinder.py -u https://example.com --cookie "sessionid=abc123" --auth "admin:s3cret"
+
+# scan an IP of a virtual-hosted site (Host header override)
+python3 pathfinder.py -u http://1.2.3.4 --host example.com
+
+# skip <title> lookups (fewer requests)
+python3 pathfinder.py -u https://example.com --no-title
+
 # JSON report (default file: pathfinder-report.json)
 python3 pathfinder.py -u https://example.com --json -o report.json
 ```
@@ -75,6 +92,10 @@ python3 pathfinder.py -u https://example.com --json -o report.json
 | `--dork` | off | Search engines to find indexed pages |
 | `--scan-ports` | off | Scan common ports for open services |
 | `--no-dedup` | off | Disable SPA catch-all filtering |
+| `--no-title` | off | Skip `<title>` lookups (fewer requests) |
+| `--cookie` | — | Session cookie(s), e.g. `sessionid=abc123; theme=dark` |
+| `--auth` | — | HTTP basic auth `user:pass` |
+| `--host` | — | Override Host header (scan IPs of vhost sites) |
 | `--json` | off | Emit JSON report |
 | `-o, --output` | `pathfinder-report.json` | JSON report output file |
 
@@ -94,7 +115,7 @@ useful scan — just pass `-u` and go.
    positives; detects SPA catch-alls that return 200 for everything
 6. **Mutate** — takes every discovered path and creates variants with different
    extensions and sibling files
-7. **Check** — requests all candidates, reports status codes
+7. **Check** — requests all candidates, reports status codes and page titles
 8. **Extras** — optional search dorking and open port scan
 
 ## Example output
@@ -102,10 +123,11 @@ useful scan — just pass `-u` and go.
 ```
   pathfinder — 23 paths discovered (tech: wordpress)
   --------------------------------------------------------
-    [!] 200 /admin/ (4321b)
-    [!] 200 /wp-login.php (2100b)
+    [!] 200 /admin/ (4321b) — Log In
+    [!] 200 /wp-login.php (2100b) — Log In ‹ Example Blog
     [-] 403 /.env (0b)
     [~] 301 /uploads/ → /uploads/index.html
+    [!] 200 /backup.sql (1024b)
 
   [+] Accessible: 5
       /admin/
@@ -134,8 +156,7 @@ python3 -m unittest test_pathfinder -v
 - [ ] JS source map parsing for compiled route discovery
 - [ ] GraphQL schema introspection paths
 - [ ] Diff two runs to spot new content over time
-- [ ] HEAD fallback to GET when HEAD is blocked
-- [ ] Optional `--host` flag to set the Host header when scanning by IP
+- [ ] Response diffing per path (spot live content vs cached/default)
 
 ## Legal
 
