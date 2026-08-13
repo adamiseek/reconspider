@@ -38,9 +38,14 @@ every discovered path with common extensions and traversal patterns.
   services and admin panels
 - **Vulnerability detection** (`--vuln`) — finds parameters from query links
   and forms (POST + CSRF-token aware), then tests for reflected **XSS**
-  (tag/attribute/script contexts) and **SQLi** (error-based, boolean-blind,
-  UNION-based, time-based). Findings are **confirmed** with multiple
-  independent payloads and flagged confirmed/unconfirmed
+  (tag/attribute/script contexts), **SQLi** (error-based, boolean-blind,
+  UNION-based, time-based), **open redirect** (Location header reflection),
+  **SSRF** (internal URL acceptance), and **default credentials** on login
+  forms. Findings are **confirmed** with multiple independent payloads
+- **Custom payloads** (`--payloads file.txt`) — add your own XSS payloads
+  to the built-in set
+- **HTML report** (`--html report.html`) — generates a styled, self-contained
+  HTML report with severity-colored vuln table
 - **IP/domain resolution** — given an IP it reverse-resolves and prints the
   domain; given a domain it prints the resolved IP
 - **Rate limiting** — configurable requests/second (default 10)
@@ -77,8 +82,17 @@ python3 reconspider.py -u https://example.com --cookie "sessionid=abc123" --auth
 # scan IPs of virtual-hosted sites (Host header override)
 python3 reconspider.py -u http://1.2.3.4 --host example.com
 
-# vulnerability scan: XSS + SQLi on discovered params
+# vulnerability scan: XSS, SQLi, open redirect, SSRF, default creds
 python3 reconspider.py -u https://example.com --vuln
+
+# login form default credential testing
+python3 reconspider.py -u https://example.com --login
+
+# add custom XSS payloads from file
+python3 reconspider.py -u https://example.com --vuln --payloads my_payloads.txt
+
+# generate HTML report
+python3 reconspider.py -u https://example.com --vuln --html report.html
 
 # skip <title> lookups (fewer requests)
 python3 reconspider.py -u https://example.com --no-title
@@ -100,12 +114,15 @@ python3 reconspider.py -u https://example.com --json -o report.json
 | `--dork` | off | Search engines to find indexed pages |
 | `--scan-ports` | off | Scan common ports for open services |
 | `--no-dedup` | off | Disable SPA catch-all filtering |
-| `--vuln` | off | Scan discovered params for XSS and SQLi |
+| `--vuln` | off | Scan discovered params for XSS, SQLi, open redirect, SSRF |
+| `--login` | off | Test login forms for default credentials |
+| `--payloads` | — | File with custom XSS payloads (one per line) |
 | `--no-title` | off | Skip `<title>` lookups (fewer requests) |
 | `--cookie` | — | Session cookie(s), e.g. `sessionid=abc123; theme=dark` |
 | `--auth` | — | HTTP basic auth `user:pass` |
 | `--host` | — | Override Host header (scan IPs of vhost sites) |
 | `--json` | off | Emit JSON report |
+| `--html` | — | Emit HTML report to FILE |
 | `-o, --output` | `reconspider-report.json` | JSON report output file |
 
 Default settings (depth 3, 10 threads, 10 req/s) are tuned for a quick but
@@ -126,9 +143,9 @@ useful scan — just pass `-u` and go.
    extensions and sibling files
 7. **Check** — requests all candidates, reports status codes and page titles
 8. **Vuln scan** (`--vuln`) — collects parameters from query links and forms
-   (carrying CSRF tokens), tests each for reflected XSS and SQLi
-   (error / boolean / UNION / time), confirms findings with independent
-   payloads
+   (carrying CSRF tokens), tests each for reflected XSS, SQLi
+   (error / boolean / UNION / time), open redirect, SSRF, and default
+   credentials on login forms — confirms findings with independent payloads
 9. **Extras** — optional search dorking and open port scan
 
 ## Example output
@@ -150,10 +167,11 @@ useful scan — just pass `-u` and go.
       /backup.sql
 
   [VULNERABILITIES]        (with --vuln)
-    [SQLi] http://host/item?id= (error-based (MySQL, 5 probes))
-    [SQLi] http://host/user?id= (boolean-blind (2 pairs))
-    [SQLi] http://host/union?id= (UNION-based (2 columns))
-    [XSS]  http://host/search?q= (reflected 10 payloads: <script>alert(1)</script>)
+    [DEFAULT-CREDS] http://host/admin/login (default credentials: admin:admin)
+    [SQLi]           http://host/item?id= (error-based (MySQL, 5 probes))
+    [SQLi]           http://host/union?id= (UNION-based (2 columns))
+    [REDIRECT]       http://host/redirect?url= (open redirect)
+    [XSS]            http://host/search?q= (reflected 10 payloads)
 ```
 
 ## Requirements

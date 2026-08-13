@@ -306,6 +306,82 @@ class TestVulnScan(unittest.TestCase):
         login = [p for p in params if p["param"] == "username"][0]
         self.assertEqual(login["static"].get("csrf"), "tok123")
 
+    def test_open_redirect_detected(self):
+        from reconspider import check_open_redirect
+        class R:
+            status_code = 302
+            text = ""
+            headers = {"Location": "https://evil.com"}
+        class S:
+            def get(self, url, **kw): return R()
+            def post(self, url, **kw): return R()
+        result = check_open_redirect(S(), "http://x/redirect?url=x", "url", "GET")
+        self.assertIsNotNone(result)
+        self.assertIn("evil.com", result[1])
+
+    def test_open_redirect_safe(self):
+        from reconspider import check_open_redirect
+        class R:
+            status_code = 200
+            text = ""
+            headers = {}
+        class S:
+            def get(self, url, **kw): return R()
+            def post(self, url, **kw): return R()
+        result = check_open_redirect(S(), "http://x/safe/redirect?url=x", "url", "GET")
+        self.assertIsNone(result)
+
+    def test_ssrf_detected(self):
+        from reconspider import check_ssrf
+        class Baseline:
+            status_code = 200; text = "External"; content = b"External"
+        class Internal:
+            status_code = 200; text = "Internal " + "x" * 600
+            content = b"Internal " + b"x" * 600
+        class S:
+            def get(self, url, **kw):
+                if "doesnotexist" in url: return Baseline()
+                return Internal()
+            def post(self, url, **kw):
+                if "doesnotexist" in url: return Baseline()
+                return Internal()
+        result = check_ssrf(S(), "http://x/ssrf?url=x", "url", "GET")
+        self.assertIsNotNone(result)
+        self.assertIn("loopback", result[1])
+
+    def test_default_creds_detected(self):
+        from reconspider import check_login_forms
+        class R:
+            status_code = 200
+            text = ("<form method='POST' action='/admin/login'>"
+                    "<input name='username'><input type='password' name='password'>"
+                    "<input type='submit'></form>")
+        class S:
+            def get(self, url, **kw):
+                r = R(); return r
+            def post(self, url, data={}, **kw):
+                class R2: status_code = 200; text = ""
+                r2 = R2()
+                if data.get("username") == "admin" and data.get("password") == "admin":
+                    r2.text = "<p>Welcome admin</p>"
+                else:
+                    r2.text = "<p>Invalid</p>"
+                return r2
+        result = check_login_forms("http://x", S())
+        self.assertTrue(len(result) > 0)
+        self.assertEqual(result[0]["user"], "admin")
+
+    def test_custom_payloads_loaded(self):
+        from reconspider import load_custom_payloads
+        import tempfile, os
+        f = tempfile.NamedTemporaryFile(mode="w", suffix=".txt", delete=False)
+        f.write("# custom payloads\n<p onclick=alert(1)>x</p>\n<p onmouseover=alert(1)>y</p>\n")
+        f.close()
+        payloads = load_custom_payloads(f.name)
+        os.unlink(f.name)
+        self.assertEqual(len(payloads), 2)
+        self.assertEqual(payloads[0], ("custom", "<p onclick=alert(1)>x</p>"))
+
 
 if __name__ == "__main__":
     unittest.main()

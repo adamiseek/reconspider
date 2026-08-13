@@ -33,7 +33,7 @@ except ImportError:
     sys.exit("[-] Missing dependency: pip install requests")
 
 PROG = "reconspider"
-VERSION = "0.5.0"
+VERSION = "0.6.0"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0"
 
 # ----------------------------------------------------------- tech stacks
@@ -403,6 +403,8 @@ class Pathfinder:
         self._no_dedup = False
         self._no_title = False
         self._vuln = False
+        self._login = False
+        self._custom_xss = []
         self.not_found = None
         self.open_services = []
         self.vulns = []
@@ -590,9 +592,10 @@ class Pathfinder:
         # Phase 13: Vulnerability detection
         self.vulns = []
         if getattr(self, '_vuln', False):
-            print("[*] Phase 9: Scanning for XSS and SQLi...")
+            print("[*] Phase 9: Scanning for XSS, SQLi, open redirect, SSRF...")
             self.vulns = detect_vulns(self.base_url, all_results, self.session,
-                                      self._throttle, self._count)
+                                      self._throttle, self._count,
+                                      custom_xss=getattr(self, '_custom_xss', []))
             if self.vulns:
                 print(f"[+] {len(self.vulns)} potential vulnerabilities found")
                 for v in self.vulns:
@@ -826,10 +829,11 @@ def _req(session, method, url, param, value, timeout=8, throttle=None,
     return r
 
 
-def check_xss(session, url, param, method, throttle=None, on_request=None, static=None):
+def check_xss(session, url, param, method, throttle=None, on_request=None, static=None, extra_payloads=None):
     """Return list of (context, payload) pairs that reflected raw."""
+    payloads = list(XSS_PAYLOADS) + list(extra_payloads or [])
     found = []
-    for context, payload in XSS_PAYLOADS:
+    for context, payload in payloads:
         try:
             r = _req(session, method, url, param, payload, throttle=throttle,
                      on_request=on_request, static=static)
@@ -950,14 +954,170 @@ def check_sqli_time(session, url, param, method, throttle=None, on_request=None,
     return max(hits, key=lambda x: x[1])
 
 
-def detect_vulns(base_url, results, session, throttle=None, on_request=None):
-    """Run XSS + SQLi checks against discovered parameters. Returns list."""
+# ----------------------------------------------------------- open redirect
+
+OPEN_REDIRECT_PAYLOADS = [
+    "https://evil.com",
+    "//evil.com",
+    "https://evil.com%2ftarget.com",
+    "//evil.com%2ftarget.com",
+]
+
+
+def check_open_redirect(session, url, param, method, throttle=None, on_request=None, static=None):
+    """Detect open redirect: send external URL, check Location header/meta-refresh."""
+    for payload in OPEN_REDIRECT_PAYLOADS:
+        try:
+            r = _req(session, method, url, param, payload, timeout=8,
+                     throttle=throttle, on_request=on_request, static=static)
+            loc = r.headers.get("Location", "")
+            if "evil.com" in loc:
+                return payload, f"Location: {loc}"
+            if "evil.com" in r.text:
+                m = re.search(
+                    r"""<meta[^>]*http-equiv=["\']refresh["\'][^>]*content=["\'][^"'\s]*url=([^"'\s>]+)""",
+                    r.text, re.I)
+                if m and "evil.com" in m.group(1):
+                    return payload, f"meta-refresh: {m.group(1)}"
+        except Exception:
+            continue
+    return None
+
+
+# --------------------------------------------------------------- SSRF check
+
+SSRF_INTERNAL_URLS = [
+    ("http://127.0.0.1", "loopback"),
+    ("http://[::1]", "IPv6 loopback"),
+    ("http://169.254.169.254/latest/meta-data/", "AWS metadata"),
+    ("http://metadata.google.internal/computeMetadata/v1/", "GCP metadata"),
+]
+
+
+def check_ssrf(session, url, param, method, throttle=None, on_request=None, static=None):
+    """Detect potential SSRF: inject internal URLs and check for changed response."""
+    try:
+        baseline = _req(session, method, url, param,
+                        "http://doesnotexist.invalid", timeout=8,
+                        throttle=throttle, on_request=on_request, static=static)
+    except Exception:
+        return None
+    for target, name in SSRF_INTERNAL_URLS:
+        try:
+            r = _req(session, method, url, param, target, timeout=8,
+                     throttle=throttle, on_request=on_request, static=static)
+            if (r.status_code != baseline.status_code
+                    or abs(len(r.content) - len(baseline.content)) > 500):
+                return target, name
+        except Exception:
+            continue
+    return None
+
+
+# --------------------------------------------------- login form + defaults
+
+DEFAULT_CREDS = [
+    ("admin", "admin"),
+    ("admin", "password"),
+    ("admin", "123456"),
+    ("admin", "admin123"),
+    ("root", "root"),
+    ("root", "toor"),
+    ("test", "test"),
+    ("guest", "guest"),
+    ("user", "user"),
+    ("admin", ""),
+]
+
+
+def check_login_forms(base_url, session, throttle=None, on_request=None):
+    """Crawl 200 pages, find login forms, test default credentials."""
+    found = []
+    pages = {"/", "/login", "/admin/login", "/signin", "/wp-login.php"}
+    for path in pages:
+        full = base_url + path
+        try:
+            if throttle:
+                throttle()
+            r = session.get(full, timeout=8, verify=False, allow_redirects=True)
+            if on_request:
+                on_request()
+            body = r.text
+        except Exception:
+            continue
+        for fm in re.finditer(r"<form\b[^>]*>.*?</form>", body, re.I | re.S):
+            ftag = fm.group(0)
+            has_pw = re.search(r'type=["\']password["\']', ftag, re.I)
+            if not has_pw:
+                continue
+            am = re.search(r'action=["\']([^"\']*)["\']', ftag, re.I)
+            action = urllib.parse.urljoin(full, am.group(1) if am else path)
+            method = "POST" if re.search(r'method=["\']post["\']', ftag, re.I) else "POST"
+            user_field = pw_field = None
+            static = {}
+            for inp in re.finditer(r"<input\b[^>]*>", ftag, re.I):
+                itag = inp.group(0)
+                nm = re.search(r'name=["\']([^"\']+)["\']', itag, re.I)
+                if not nm:
+                    continue
+                tm = re.search(r'type=["\']([^"\']+)["\']', itag, re.I)
+                ttype = tm.group(1).lower() if tm else "text"
+                if ttype == "password" and not pw_field:
+                    pw_field = nm.group(1)
+                elif ttype in ("hidden", "text", "email") and not user_field:
+                    if ttype == "hidden":
+                        vm = re.search(r'value=["\']([^"\']*)["\']', itag, re.I)
+                        static[nm.group(1)] = vm.group(1) if vm else ""
+                    elif not user_field:
+                        user_field = nm.group(1)
+            if not user_field or not pw_field:
+                continue
+            # test default creds
+            for u, p in DEFAULT_CREDS:
+                try:
+                    data = dict(static)
+                    data[user_field] = u
+                    data[pw_field] = p
+                    if throttle:
+                        throttle()
+                    r = session.post(action, data=data, timeout=8,
+                                     verify=False, allow_redirects=True)
+                    if on_request:
+                        on_request()
+                    if r.status_code in (200, 301, 302) and "invalid" not in r.text.lower():
+                        found.append({"url": action, "user": u, "pass": p,
+                                      "user_field": user_field, "pw_field": pw_field})
+                        break
+                except Exception:
+                    continue
+    return found
+
+
+# -------------------------------------------------------- custom payloads
+
+def load_custom_payloads(path):
+    """Load custom XSS payloads from a file, one per line."""
+    payloads = []
+    try:
+        with open(path, "r") as f:
+            for line in f:
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    payloads.append(("custom", line))
+    except Exception:
+        pass
+    return payloads
+
+
+def detect_vulns(base_url, results, session, throttle=None, on_request=None,
+                  custom_xss=None):
+    """Run XSS, SQLi, open redirect, SSRF checks. Returns list."""
     vulns = []
     for t in find_params(base_url, results, session, throttle, on_request):
         url, param, method, value = t["url"], t["param"], t["method"], t["value"]
         kw = dict(throttle=throttle, on_request=on_request, static=t["static"])
 
-        xss = check_xss(session, url, param, method, **kw)
+        xss = check_xss(session, url, param, method, **kw, extra_payloads=custom_xss)
         if xss:
             n = len(xss)
             vulns.append({
@@ -999,12 +1159,85 @@ def detect_vulns(base_url, results, session, throttle=None, on_request=None):
                 "type": "SQLi", "url": url, "param": param, "method": method,
                 "confirmed": True,
                 "detail": f"time-based ({dt:.1f}s)"})
+            continue
 
-    vulns.sort(key=lambda v: (v["type"] != "SQLi", not v.get("confirmed", False)))
+        redir = check_open_redirect(session, url, param, method, **kw)
+        if redir:
+            payload, detail = redir
+            vulns.append({
+                "type": "REDIRECT", "url": url, "param": param, "method": method,
+                "confirmed": True,
+                "detail": f"open redirect: {detail}"})
+            continue
+
+        ssrf = check_ssrf(session, url, param, method, **kw)
+        if ssrf:
+            target, name = ssrf
+            vulns.append({
+                "type": "SSRF", "url": url, "param": param, "method": method,
+                "confirmed": True,
+                "detail": f"internal URL accepted: {name} ({target})"})
+
+    # login form default creds
+    for login in check_login_forms(base_url, session, throttle, on_request):
+        vulns.append({
+            "type": "DEFAULT-CREDS", "url": login["url"], "param": login["user_field"],
+            "method": "POST", "confirmed": True,
+            "detail": f"default credentials: {login['user']}:{login['pass']}"})
+
+    vulns.sort(key=lambda v: (
+        {"DEFAULT-CREDS": 0, "SQLi": 1, "SSRF": 2, "REDIRECT": 3, "XSS": 4}.get(v["type"], 5),
+        not v.get("confirmed", False)))
     return vulns
 
 
 # ------------------------------------------------------------------ report
+
+def _write_html_report(path, target, results, tech, vulns, open_services, requests_made):
+    """Generate a self-contained HTML report."""
+    severity_colors = {
+        "DEFAULT-CREDS": "#d32f2f", "SQLi": "#e65100", "SSRF": "#b71c1c",
+        "REDIRECT": "#f57f17", "XSS": "#f9a825",
+    }
+    rows = []
+    for p, s, sz, t in results:
+        if s in (200, 201, 401, 403):
+            rows.append(f"<tr><td>{s}</td><td>{p}</td><td>{sz}</td><td>{t}</td></tr>")
+    vuln_rows = []
+    for v in vulns:
+        color = severity_colors.get(v["type"], "#666")
+        badge = f'<span style="background:{color};color:#fff;padding:2px 8px;border-radius:4px;font-size:12px">{v["type"]}</span>'
+        conf = "confirmed" if v.get("confirmed") else "unconfirmed"
+        vuln_rows.append(
+            f"<tr><td>{badge}</td><td>{v['method']}</td><td>{v['url']}?{v['param']}=</td>"
+            f"<td>{v['detail']}</td><td>{conf}</td></tr>")
+    svc_rows = []
+    for svc in open_services:
+        svc_rows.append(f"<tr><td>{svc['port']}/tcp</td><td>{svc['service']}</td></tr>")
+    now = time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime())
+    html = f"""<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>reconspider — {target}</title>
+<style>
+body {{ font-family: -apple-system, sans-serif; margin: 2rem; background: #fafafa; color: #222 }}
+h1 {{ font-size: 1.5rem }} h2 {{ font-size: 1.1rem; margin-top: 2rem }}
+table {{ border-collapse: collapse; width: 100%; margin: 0.5rem 0 1.5rem }}
+th, td {{ border: 1px solid #ddd; padding: 6px 10px; text-align: left; font-size: 13px }}
+th {{ background: #f5f5f5 }} tr:nth-child(even) {{ background: #fafafa }}
+.meta {{ color: #666; font-size: 13px }}
+</style></head><body>
+<h1>reconspider scan report</h1>
+<p class="meta">Target: <b>{target}</b> &mdash; {now} &mdash; {requests_made} requests</p>
+<p class="meta">Paths found: {len(results)} &mdash; Tech: {', '.join(tech) or 'unknown'} &mdash; Vulns: {len(vulns)}</p>
+<h2>Discovered paths (200/201/401/403)</h2>
+<table><tr><th>Status</th><th>Path</th><th>Size</th><th>Title</th></tr>{''.join(rows)}</table>
+<h2>Vulnerabilities</h2>
+<table><tr><th>Severity</th><th>Method</th><th>Endpoint</th><th>Detail</th><th>Status</th></tr>{''.join(vuln_rows) or '<tr><td colspan="5">None found</td></tr>'}</table>
+<h2>Open services</h2>
+<table><tr><th>Port</th><th>Service</th></tr>{''.join(svc_rows) or '<tr><td colspan="2">None scanned</td></tr>'}</table>
+</body></html>"""
+    with open(path, "w") as f:
+        f.write(html)
+
 
 def render(results, tech, verbose=False, open_services=None, vulns=None):
     print(f"\n  reconspider — {len(results)} paths discovered"
@@ -1082,7 +1315,10 @@ def main():
     parser.add_argument("--no-dedup", action="store_true",
                         help="disable SPA catch-all filtering")
     parser.add_argument("--vuln", action="store_true",
-                        help="scan discovered params for XSS and SQLi")
+                        help="scan discovered params for XSS, SQLi, open redirect, SSRF")
+    parser.add_argument("--login", action="store_true",
+                        help="test login forms for default credentials")
+    parser.add_argument("--payloads", help="file with custom XSS payloads (one per line)")
     parser.add_argument("--no-title", action="store_true",
                         help="skip <title> lookups (fewer requests)")
     parser.add_argument("--cookie", help="session cookie(s), e.g. 'sessionid=abc123'")
@@ -1090,7 +1326,8 @@ def main():
     parser.add_argument("--host", help="override Host header (scan IPs of vhost sites)")
     parser.add_argument("--json", action="store_true",
                         help="emit JSON report")
-    parser.add_argument("-o", "--output", default="pathfinder-report.json",
+    parser.add_argument("--html", help="emit HTML report to FILE")
+    parser.add_argument("-o", "--output", default="reconspider-report.json",
                         help="output file for JSON report")
     args = parser.parse_args()
 
@@ -1140,7 +1377,9 @@ def main():
     pf._scan_ports = args.scan_ports
     pf._no_dedup = args.no_dedup
     pf._no_title = args.no_title
-    pf._vuln = args.vuln
+    pf._vuln = args.vuln or args.login
+    pf._login = args.login
+    pf._custom_xss = load_custom_payloads(args.payloads) if args.payloads else []
 
     try:
         results, tech = pf.run()
@@ -1164,7 +1403,15 @@ def main():
         with open(args.output, "w") as f:
             json.dump(report, f, indent=2)
         print(f"\n[*] JSON report saved to {args.output}")
-    else:
+
+    if args.html:
+        _write_html_report(args.html, base_url, results, tech,
+                           getattr(pf, 'vulns', []),
+                           getattr(pf, 'open_services', []),
+                           pf.crawl_count)
+        print(f"\n[*] HTML report saved to {args.html}")
+
+    if not args.json and not args.html:
         render(results, tech, args.verbose,
                open_services=getattr(pf, 'open_services', []),
                vulns=getattr(pf, 'vulns', []))
