@@ -16,11 +16,22 @@ every discovered path with common extensions and traversal patterns.
 - **robots.txt + sitemap.xml** parsing for seed paths
 - **Tech fingerprinting** — detects WordPress, Laravel, Django, Drupal, Spring,
   Next.js, Joomla from headers and HTML, then generates framework-specific paths
+- **404 fingerprinting** — learns the target's 404 page and filters out
+  false positives before checking
+- **SPA catch-all filtering** — detects single-page-apps that return 200 for
+  every path and de-duplicates them (disable with `--no-dedup`)
 - **Path mutation** — every discovered path gets variants: `.bak`, `.old`,
   `.php`, `.sql`, `.zip`, `.swp`, `~`, sibling files, parent directories
-- **Recursive** — follows new links up to configurable depth
+- **Recursive directory exploitation** — expands found directories with
+  nested path guesses up to a configurable depth
+- **Search dorking** (`--dork`) — queries search engines for indexed pages of
+  the target
+- **Open port scan** (`--scan-ports`) — checks common ports for running
+  services and admin panels
+- **IP/domain resolution** — given an IP it reverse-resolves and prints the
+  domain; given a domain it prints the resolved IP
 - **Rate limiting** — configurable requests/second (default 10)
-- JSON report output
+- **JSON report output** (`--json`)
 - Only `requests` needed — no API keys
 
 ## Usage
@@ -44,24 +55,47 @@ python3 pathfinder.py -u https://example.com -v
 # extra discovery: search-engine dorking + port scan
 python3 pathfinder.py -u https://example.com --dork --scan-ports
 
-# JSON output
-python3 pathfinder.py -u https://example.com --json
+# disable SPA catch-all dedup (if the filter is hiding real content)
+python3 pathfinder.py -u https://example.com --no-dedup
+
+# JSON report (default file: pathfinder-report.json)
+python3 pathfinder.py -u https://example.com --json -o report.json
 ```
+
+### All options
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `-u, --url` | required | Target URL or IP (scheme optional, `http://` assumed) |
+| `-d, --depth` | 3 | Max crawl recursion depth |
+| `-t, --threads` | 10 | Concurrent threads |
+| `-r, --rate` | 10 | Requests per second (0 = unlimited) |
+| `--timeout` | 8 | Per-request timeout in seconds |
+| `-v, --verbose` | off | Show all status codes (default: only 200/403) |
+| `--dork` | off | Search engines to find indexed pages |
+| `--scan-ports` | off | Scan common ports for open services |
+| `--no-dedup` | off | Disable SPA catch-all filtering |
+| `--json` | off | Emit JSON report |
+| `-o, --output` | `pathfinder-report.json` | JSON report output file |
 
 Default settings (depth 3, 10 threads, 10 req/s) are tuned for a quick but
 useful scan — just pass `-u` and go.
 
 ## How it works
 
-1. **Seed** — checks `/robots.txt`, `/sitemap.xml`, and common sensitive paths
-2. **Crawl** — GETs each discovered page, extracts links from HTML `href`/`src`,
+1. **Resolve** — reverse-resolves IPs, resolves domains, prints the target
+2. **Seed** — checks `/robots.txt`, `/sitemap.xml`, and common sensitive paths
+3. **Crawl** — GETs each discovered page, extracts links from HTML `href`/`src`,
    `fetch()` calls in inline JS, linked `.js` files (Express routes, React/Vue
    Router paths)
-3. **Fingerprint** — checks headers and HTML for tech signatures (WordPress,
+4. **Fingerprint** — checks headers and HTML for tech signatures (WordPress,
    Laravel, Django, Spring, etc.), then generates framework-specific paths
-4. **Mutate** — takes every discovered path and creates variants with different
+5. **404 fingerprint** — learns the target's 404 page and filters false
+   positives; detects SPA catch-alls that return 200 for everything
+6. **Mutate** — takes every discovered path and creates variants with different
    extensions and sibling files
-5. **Check** — HEAD-requests all candidates, reports status codes
+7. **Check** — requests all candidates, reports status codes
+8. **Extras** — optional search dorking and open port scan
 
 ## Example output
 
@@ -99,9 +133,9 @@ python3 -m unittest test_pathfinder -v
 
 - [ ] JS source map parsing for compiled route discovery
 - [ ] GraphQL schema introspection paths
-- [ ] Response body fingerprinting (error pages → custom 404 detection)
 - [ ] Diff two runs to spot new content over time
 - [ ] HEAD fallback to GET when HEAD is blocked
+- [ ] Optional `--host` flag to set the Host header when scanning by IP
 
 ## Legal
 
