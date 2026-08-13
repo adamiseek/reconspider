@@ -37,8 +37,10 @@ every discovered path with common extensions and traversal patterns.
 - **Open port scan** (`--scan-ports`) — checks common ports for running
   services and admin panels
 - **Vulnerability detection** (`--vuln`) — finds parameters from query links
-  and forms, then tests for reflected **XSS** and **SQLi** (error-based,
-  boolean-blind, time-based) using sqlmap-inspired payloads
+  and forms (POST + CSRF-token aware), then tests for reflected **XSS**
+  (tag/attribute/script contexts) and **SQLi** (error-based, boolean-blind,
+  UNION-based, time-based). Findings are **confirmed** with multiple
+  independent payloads and flagged confirmed/unconfirmed
 - **IP/domain resolution** — given an IP it reverse-resolves and prints the
   domain; given a domain it prints the resolved IP
 - **Rate limiting** — configurable requests/second (default 10)
@@ -123,8 +125,10 @@ useful scan — just pass `-u` and go.
 6. **Mutate** — takes every discovered path and creates variants with different
    extensions and sibling files
 7. **Check** — requests all candidates, reports status codes and page titles
-8. **Vuln scan** (`--vuln`) — collects parameters from query links and forms,
-   then tests each for reflected XSS and SQLi (error / boolean / time based)
+8. **Vuln scan** (`--vuln`) — collects parameters from query links and forms
+   (carrying CSRF tokens), tests each for reflected XSS and SQLi
+   (error / boolean / UNION / time), confirms findings with independent
+   payloads
 9. **Extras** — optional search dorking and open port scan
 
 ## Example output
@@ -146,8 +150,10 @@ useful scan — just pass `-u` and go.
       /backup.sql
 
   [VULNERABILITIES]        (with --vuln)
-    [SQLi] http://host/item?id= (error-based (MySQL))
-    [XSS]  http://host/search?q= (reflected: <script>alert(1)</script>)
+    [SQLi] http://host/item?id= (error-based (MySQL, 5 probes))
+    [SQLi] http://host/user?id= (boolean-blind (2 pairs))
+    [SQLi] http://host/union?id= (UNION-based (2 columns))
+    [XSS]  http://host/search?q= (reflected 10 payloads: <script>alert(1)</script>)
 ```
 
 ## Requirements

@@ -167,7 +167,7 @@ class TestAuthAndCookies(unittest.TestCase):
 
 class FakeVulnSession:
     """Mimics the vulnerable test site: raw reflection, MySQL/MSSQL errors,
-    boolean SQLi, and time-based SLEEP delay."""
+    boolean SQLi, UNION injection, and time-based SLEEP delay."""
 
     def _get(self, url):
         import urllib.parse
@@ -196,6 +196,15 @@ class FakeVulnSession:
                 r.text = "<p>No users found</p>"
             else:
                 r.text = f"<p>admin user, id {val}</p>"
+        elif path == "/union":
+            import re
+            ob = re.search(r"ORDER BY (\d+)", val)
+            if ob and int(ob.group(1)) > 2:
+                r.status_code = 500
+                r.text = "MySQL error: Unknown column in order clause"
+            else:
+                m = re.search(r"UNION SELECT (\d+)", val)
+                r.text = f"<p>Item {m.group(1) if m else val}</p>"
         else:
             r.text = f"<p>row {val}</p>"
         return r
@@ -205,12 +214,13 @@ class TestVulnScan(unittest.TestCase):
     def setUp(self):
         from pathfinder import (inject_param, find_params, check_xss,
                                 check_sqli_error, check_sqli_boolean,
-                                check_sqli_time)
+                                check_sqli_union, check_sqli_time)
         self.inject_param = inject_param
         self.find_params = find_params
         self.check_xss = check_xss
         self.check_sqli_error = check_sqli_error
         self.check_sqli_boolean = check_sqli_boolean
+        self.check_sqli_union = check_sqli_union
         self.check_sqli_time = check_sqli_time
         self.s = FakeVulnSession()
 
@@ -225,9 +235,9 @@ class TestVulnScan(unittest.TestCase):
             "http://x/search?q=hi")
 
     def test_xss_reflected(self):
-        self.assertEqual(
-            self.check_xss(self.s, "http://x/search", "q", "GET"),
-            "<script>alert(1)</script>")
+        found = self.check_xss(self.s, "http://x/search", "q", "GET")
+        self.assertTrue(found)
+        self.assertIn("alert(1)", found[0][1])
 
     def test_xss_encoded_not_flagged(self):
         class SafeSession(FakeVulnSession):
@@ -241,24 +251,30 @@ class TestVulnScan(unittest.TestCase):
                 val = html.escape(q.get("q", [""])[0]) if q else ""
                 r.text = f"<p>{val}</p>"
                 return r
-        self.assertIsNone(self.check_xss(SafeSession(), "http://x/search", "q", "GET"))
+        self.assertEqual(self.check_xss(SafeSession(), "http://x/search", "q", "GET"), [])
 
     def test_sqli_error_mysql(self):
-        self.assertEqual(
-            self.check_sqli_error(self.s, "http://x/item", "id", "GET"),
-            "MySQL")
+        result = self.check_sqli_error(self.s, "http://x/item", "id", "GET")
+        self.assertIsNotNone(result)
+        self.assertEqual(result[0], "MySQL")
+        self.assertGreaterEqual(result[1], 1)
 
     def test_sqli_error_clean(self):
         self.assertIsNone(self.check_sqli_error(self.s, "http://x/user", "id", "GET"))
 
     def test_sqli_boolean(self):
-        self.assertEqual(
-            self.check_sqli_boolean(self.s, "http://x/user", "id", "GET", "1"),
-            "boolean-blind")
+        self.assertGreater(self.check_sqli_boolean(self.s, "http://x/user", "id", "GET", "1"), 0)
 
     def test_sqli_boolean_reflected_fp_avoided(self):
-        self.assertIsNone(
-            self.check_sqli_boolean(self.s, "http://x/plain", "id", "GET", "1"))
+        self.assertEqual(self.check_sqli_boolean(self.s, "http://x/plain", "id", "GET", "1"), 0)
+
+    def test_sqli_union(self):
+        result = self.check_sqli_union(self.s, "http://x/union", "id", "GET")
+        self.assertIsNotNone(result)
+        self.assertEqual(result[0], 2)
+
+    def test_sqli_union_reflected_fp_avoided(self):
+        self.assertIsNone(self.check_sqli_union(self.s, "http://x/plain", "id", "GET"))
 
     def test_find_params_forms_and_links(self):
         from pathfinder import find_params
@@ -272,8 +288,23 @@ class TestVulnScan(unittest.TestCase):
             def get(self, url, **kw):
                 return R()
         params = find_params("http://x", [("/", 200, "?", "")], S())
-        self.assertIn(("http://x/item", "id", "GET"), [(u, p, m) for u, p, m, v in params])
-        self.assertIn(("http://x/login", "username", "POST"), [(u, p, m) for u, p, m, v in params])
+        keys = [(p["url"], p["param"], p["method"]) for p in params]
+        self.assertIn(("http://x/item", "id", "GET"), keys)
+        self.assertIn(("http://x/login", "username", "POST"), keys)
+
+    def test_find_params_captures_hidden_csrf(self):
+        from pathfinder import find_params
+        class R:
+            status_code = 200
+            text = ("<form action='/login' method='POST'>"
+                    "<input type='hidden' name='csrf' value='tok123'>"
+                    "<input name='username'></form>")
+        class S:
+            def get(self, url, **kw):
+                return R()
+        params = find_params("http://x", [("/", 200, "?", "")], S())
+        login = [p for p in params if p["param"] == "username"][0]
+        self.assertEqual(login["static"].get("csrf"), "tok123")
 
 
 if __name__ == "__main__":
