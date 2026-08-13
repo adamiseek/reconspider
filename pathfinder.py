@@ -331,13 +331,13 @@ def scan_open_services(base_url, session):
                 svc = OPEN_PORTS[result]
                 found_services.append({"port": result, "service": svc})
 
+    scheme = urllib.parse.urlparse(base_url).scheme
     for svc in found_services:
         if "HTTP" in svc["service"] or svc["port"] in (3000, 5601, 8001, 8888, 9443):
             for panel in ADMIN_PANELS:
                 try:
                     r = session.get(
-                        f"{base_url.rsplit(':', 1)[0]}:{svc['port']}{panel}" if ":" not in base_url.split("//")[1]
-                        else f"https://{host}:{svc['port']}{panel}",
+                        f"{scheme}://{host}:{svc['port']}{panel}",
                         timeout=5, verify=False, allow_redirects=True,
                     )
                     if r.status_code in (200, 301, 302, 401):
