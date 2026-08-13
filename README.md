@@ -34,8 +34,10 @@ every discovered path with common extensions and traversal patterns.
   nested path guesses up to a configurable depth
 - **Search dorking** (`--dork`) — queries search engines for indexed pages of
   the target
-- **Open port scan** (`--scan-ports`) — checks common ports for running
-  services and admin panels
+- **Open port scan** — top 26 ports always scanned automatically; `--scan-ports`
+  for full TCP scan; `--nmap` for nmap-powered scanning with service versions
+- **Banner grabbing** — grabs service banners on open ports for version detection
+  (SSH, FTP, SMTP, HTTP, MySQL, etc.)
 - **Sensitive file detection** — checks 80+ paths across 8 categories:
   env (`.env`, `.env.local`), git (`.git/HEAD`, `.git/config`), config
   (`wp-config.php.bak`, `settings.py`), backup (`dump.sql`, `backup.zip`),
@@ -117,7 +119,8 @@ python3 reconspider.py -u https://example.com --json -o report.json
 | `--timeout` | 8 | Per-request timeout in seconds |
 | `-v, --verbose` | off | Show all status codes (default: only 200/403) |
 | `--dork` | off | Search engines to find indexed pages |
-| `--scan-ports` | off | Scan common ports for open services |
+| `--scan-ports` | off | Full TCP port scan (top ports always run) |
+| `--nmap` | off | Use nmap for port scanning (requires nmap installed) |
 | `--no-dedup` | off | Disable SPA catch-all filtering |
 | `--vuln` | off | Scan discovered params for XSS, SQLi, open redirect, SSRF |
 | `--login` | off | Test login forms for default credentials |

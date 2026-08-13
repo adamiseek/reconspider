@@ -33,7 +33,7 @@ except ImportError:
     sys.exit("[-] Missing dependency: pip install requests")
 
 PROG = "reconspider"
-VERSION = "0.6.1"
+VERSION = "0.7.0"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0"
 
 # ----------------------------------------------------------- tech stacks
@@ -105,6 +105,21 @@ OPEN_PORTS = {
     2376: "Docker-TLS", 5601: "Kibana", 3000: "Grafana/Node",
     8001: "HTTP-Alt", 8888: "HTTP-Alt", 9443: "HTTPS-Alt",
     2181: "ZooKeeper", 9092: "Kafka", 15672: "RabbitMQ-UI",
+}
+
+TOP_PORTS = [21, 22, 25, 53, 80, 110, 135, 139, 143, 443, 445, 993, 995,
+             1433, 1521, 3306, 3389, 5432, 5900, 6379, 8080, 8443, 8888,
+             9090, 9200, 27017]
+
+BANNER_PATTERNS = {
+    "SSH": r"SSH|OpenSSH|ssh",
+    "FTP": r"FTP|vsftpd|ProFTPD|FileZilla",
+    "SMTP": r"SMTP|Postfix|Exim|Sendmail|ESMTP",
+    "HTTP": r"HTTP|Apache|nginx|IIS|lighttpd",
+    "MySQL": r"MySQL|MariaDB",
+    "PostgreSQL": r"PostgreSQL|PSQL",
+    "Redis": r"Redis",
+    "MongoDB": r"MongoDB",
 }
 
 ADMIN_PANELS = [
@@ -363,30 +378,44 @@ def dork_search(base_url, domain):
     return paths
 
 
-def scan_open_services(base_url, session):
-    """Scan common ports and check for exposed admin panels."""
+def scan_open_services(base_url, session, full=False):
+    """Scan ports and grab banners for service detection."""
+    import socket as _socket
     host = urllib.parse.urlparse(base_url).hostname
     found_services = []
+    ports_to_scan = OPEN_PORTS if full else TOP_PORTS
 
-    import socket
     def check_port(port):
-        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        s = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
         s.settimeout(2)
         try:
             s.connect((host, port))
-            return port
+            banner = ""
+            try:
+                s.settimeout(1)
+                data = s.recv(1024)
+                banner = data.decode("utf-8", errors="ignore").strip()
+            except Exception:
+                pass
+            return port, banner
         except Exception:
-            return None
+            return port, None
         finally:
             s.close()
 
     with ThreadPoolExecutor(max_workers=20) as pool:
-        futures = {pool.submit(check_port, p): p for p in OPEN_PORTS}
+        futures = {pool.submit(check_port, p): p for p in ports_to_scan}
         for fut in as_completed(futures):
-            result = fut.result()
-            if result:
-                svc = OPEN_PORTS[result]
-                found_services.append({"port": result, "service": svc})
+            port, banner = fut.result()
+            if banner is not None:
+                svc = OPEN_PORTS.get(port, f"port-{port}")
+                version = ""
+                for pat_name, pat in BANNER_PATTERNS.items():
+                    if re.search(pat, banner, re.I):
+                        version = banner[:60]
+                        break
+                found_services.append({"port": port, "service": svc,
+                                       "banner": banner[:100], "version": version})
 
     scheme = urllib.parse.urlparse(base_url).scheme
     for svc in found_services:
@@ -403,6 +432,44 @@ def scan_open_services(base_url, session):
                     pass
 
     return found_services
+
+
+def run_nmap(host, scan_type="quick"):
+    """Run nmap and parse XML output. Returns list of service dicts."""
+    import subprocess as _subprocess
+    import xml.etree.ElementTree as _ET
+
+    if scan_type == "quick":
+        cmd = ["nmap", "-sC", "-sV", "-oX", "-", host]
+    elif scan_type == "full":
+        cmd = ["nmap", "-sC", "-sV", "-p-", "-oX", "-", host]
+    elif scan_type == "udp":
+        cmd = ["nmap", "-sU", "--min-rate", "10000", "-p-", "-oX", "-", host]
+    else:
+        return []
+
+    try:
+        result = _subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+        root = _ET.fromstring(result.stdout)
+        services = []
+        for host_elem in root.findall(".//host"):
+            for port_elem in host_elem.findall(".//port"):
+                portid_str = port_elem.get("portid")
+                if not portid_str:
+                    continue
+                portid = int(portid_str)
+                state = port_elem.find("state")
+                if state is not None and state.get("state") == "open":
+                    svc_elem = port_elem.find("service")
+                    svc_name = svc_elem.get("name", "unknown") if svc_elem else "unknown"
+                    svc_product = svc_elem.get("product", "") if svc_elem else ""
+                    svc_version = svc_elem.get("version", "") if svc_elem else ""
+                    ver_str = f"{svc_product} {svc_version}".strip()
+                    services.append({"port": portid, "service": svc_name,
+                                     "version": ver_str, "banner": ""})
+        return services
+    except Exception:
+        return []
 
 
 def recursive_dir_exploit(found_paths):
@@ -461,6 +528,7 @@ class Pathfinder:
         self._no_title = False
         self._vuln = False
         self._login = False
+        self._nmap = False
         self._custom_xss = []
         self.not_found = None
         self.open_services = []
@@ -615,16 +683,32 @@ class Pathfinder:
         found_mutations = self._check_batch(mutations)
         print(f"[+] {len(found_mutations)} additional paths found")
 
-        # Phase 10: Open service scan
+        # Phase 10: Open service scan (always runs top ports)
         open_services = []
-        if getattr(self, '_scan_ports', False):
+        if getattr(self, '_nmap', False):
+            print("[*] Phase 8: Running nmap scans...")
+            host = urllib.parse.urlparse(self.base_url).hostname
+            quick = run_nmap(host, "quick")
+            print(f"    quick scan: {len(quick)} open ports")
+            if getattr(self, '_scan_ports', False):
+                full = run_nmap(host, "full")
+                print(f"    full TCP scan: {len(full)} open ports")
+                quick = full
+            open_services = quick
+            for svc in open_services:
+                ver = f" {svc.get('version', '')}" if svc.get('version') else ""
+                print(f"    {svc['port']}/tcp  {svc['service']}{ver}")
+        else:
             print("[*] Phase 8: Scanning for open services...")
-            open_services = scan_open_services(self.base_url, self.session)
+            open_services = scan_open_services(self.base_url, self.session,
+                                                full=getattr(self, '_scan_ports', False))
             for svc in open_services:
                 panels = svc.get("panels", [])
+                banner = svc.get("banner", "")
                 panel_str = f" panels={panels}" if panels else ""
-                print(f"    port {svc['port']}: {svc['service']}{panel_str}")
-            print(f"[+] {len(open_services)} open services found")
+                banner_str = f" [{banner[:50]}]" if banner else ""
+                print(f"    port {svc['port']}: {svc['service']}{banner_str}{panel_str}")
+        print(f"[+] {len(open_services)} open services found")
 
         all_results = sorted(set(found_seeds) | set(found_mutations), key=lambda x: x[0])
 
@@ -1325,7 +1409,11 @@ def _write_html_report(path, target, results, tech, vulns, open_services, sensit
             f"<td>{v['detail']}</td><td>{conf}</td></tr>")
     svc_rows = []
     for svc in open_services:
-        svc_rows.append(f"<tr><td>{svc['port']}/tcp</td><td>{svc['service']}</td></tr>")
+        version = svc.get("version", "")
+        banner = svc.get("banner", "")
+        ver_str = f" ({version})" if version else ""
+        ban_str = f" [{banner[:30]}]" if banner and not version else ""
+        svc_rows.append(f"<tr><td>{svc['port']}/tcp</td><td>{svc['service']}{ver_str}{ban_str}</td></tr>")
     sens_rows = []
     for sens_path, status, category in sensitive:
         color = {"env": "#d32f2f", "ssh": "#b71c1c", "git": "#e65100",
@@ -1399,8 +1487,12 @@ def render(results, tech, verbose=False, open_services=None, vulns=None, sensiti
         print(f"\n  [OPEN SERVICES]")
         for svc in open_services:
             panels = svc.get("panels", [])
+            banner = svc.get("banner", "")
+            version = svc.get("version", "")
             panel_str = f" -> {panels}" if panels else ""
-            print(f"    {svc['port']}/tcp  {svc['service']}{panel_str}")
+            ver_str = f" ({version})" if version else ""
+            ban_str = f" [{banner[:40]}]" if banner and not version else ""
+            print(f"    {svc['port']}/tcp  {svc['service']}{ver_str}{ban_str}{panel_str}")
 
     if sensitive:
         print(f"\n  [SENSITIVE FILES]")
@@ -1437,7 +1529,9 @@ def main():
     parser.add_argument("--dork", action="store_true",
                         help="use search engines to find indexed pages")
     parser.add_argument("--scan-ports", action="store_true",
-                        help="scan common ports for open services and admin panels")
+                        help="full TCP port scan (top ports always run)")
+    parser.add_argument("--nmap", action="store_true",
+                        help="use nmap for port scanning (requires nmap installed)")
     parser.add_argument("--no-dedup", action="store_true",
                         help="disable SPA catch-all filtering")
     parser.add_argument("--vuln", action="store_true",
@@ -1501,6 +1595,7 @@ def main():
                     cookie=args.cookie, auth=args.auth, host_header=args.host)
     pf._dork = args.dork
     pf._scan_ports = args.scan_ports
+    pf._nmap = args.nmap
     pf._no_dedup = args.no_dedup
     pf._no_title = args.no_title
     pf._vuln = args.vuln or args.login
