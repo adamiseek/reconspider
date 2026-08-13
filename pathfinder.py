@@ -357,7 +357,7 @@ def recursive_dir_exploit(found_paths):
         "composer.json", "Makefile", "Dockerfile",
     ]
     dirs = set()
-    for path, status, _ in found_paths:
+    for path, status, _, _ in found_paths:
         if status in (200, 301, 302) and path.endswith("/"):
             for sub in DIR_SUBS:
                 dirs.add(path + sub)
@@ -711,7 +711,11 @@ def main():
         parser.error("target URL required (e.g. -u https://example.com)")
     base_url = url.rstrip("/")
     if not base_url.startswith(("http://", "https://")):
-        base_url = "http://" + base_url
+        if ":" in base_url.split("/")[0] and base_url.rsplit(":", 1)[-1].isdigit():
+            scheme = "https" if base_url.rsplit(":", 1)[-1] == "443" else "http"
+        else:
+            scheme = "http"
+        base_url = scheme + "://" + base_url
     host = urllib.parse.urlparse(base_url).hostname
 
     try:
