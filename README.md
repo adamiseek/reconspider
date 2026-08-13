@@ -36,6 +36,9 @@ every discovered path with common extensions and traversal patterns.
   the target
 - **Open port scan** (`--scan-ports`) — checks common ports for running
   services and admin panels
+- **Vulnerability detection** (`--vuln`) — finds parameters from query links
+  and forms, then tests for reflected **XSS** and **SQLi** (error-based,
+  boolean-blind, time-based) using sqlmap-inspired payloads
 - **IP/domain resolution** — given an IP it reverse-resolves and prints the
   domain; given a domain it prints the resolved IP
 - **Rate limiting** — configurable requests/second (default 10)
@@ -69,8 +72,11 @@ python3 pathfinder.py -u https://example.com --no-dedup
 # authenticated scan (cookie + basic auth)
 python3 pathfinder.py -u https://example.com --cookie "sessionid=abc123" --auth "admin:s3cret"
 
-# scan an IP of a virtual-hosted site (Host header override)
+# scan IPs of virtual-hosted sites (Host header override)
 python3 pathfinder.py -u http://1.2.3.4 --host example.com
+
+# vulnerability scan: XSS + SQLi on discovered params
+python3 pathfinder.py -u https://example.com --vuln
 
 # skip <title> lookups (fewer requests)
 python3 pathfinder.py -u https://example.com --no-title
@@ -92,6 +98,7 @@ python3 pathfinder.py -u https://example.com --json -o report.json
 | `--dork` | off | Search engines to find indexed pages |
 | `--scan-ports` | off | Scan common ports for open services |
 | `--no-dedup` | off | Disable SPA catch-all filtering |
+| `--vuln` | off | Scan discovered params for XSS and SQLi |
 | `--no-title` | off | Skip `<title>` lookups (fewer requests) |
 | `--cookie` | — | Session cookie(s), e.g. `sessionid=abc123; theme=dark` |
 | `--auth` | — | HTTP basic auth `user:pass` |
@@ -116,7 +123,9 @@ useful scan — just pass `-u` and go.
 6. **Mutate** — takes every discovered path and creates variants with different
    extensions and sibling files
 7. **Check** — requests all candidates, reports status codes and page titles
-8. **Extras** — optional search dorking and open port scan
+8. **Vuln scan** (`--vuln`) — collects parameters from query links and forms,
+   then tests each for reflected XSS and SQLi (error / boolean / time based)
+9. **Extras** — optional search dorking and open port scan
 
 ## Example output
 
@@ -135,6 +144,10 @@ useful scan — just pass `-u` and go.
       /uploads/
       /config.bak
       /backup.sql
+
+  [VULNERABILITIES]        (with --vuln)
+    [SQLi] http://host/item?id= (error-based (MySQL))
+    [XSS]  http://host/search?q= (reflected: <script>alert(1)</script>)
 ```
 
 ## Requirements

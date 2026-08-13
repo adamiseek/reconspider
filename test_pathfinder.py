@@ -165,5 +165,116 @@ class TestAuthAndCookies(unittest.TestCase):
         self.assertEqual(pf.session.headers.get("Host"), "example.com")
 
 
+class FakeVulnSession:
+    """Mimics the vulnerable test site: raw reflection, MySQL/MSSQL errors,
+    boolean SQLi, and time-based SLEEP delay."""
+
+    def _get(self, url):
+        import urllib.parse
+        u = urllib.parse.urlparse(url)
+        q = urllib.parse.parse_qs(u.query)
+        val = q.get("id", q.get("q", [""]))[0] if q else ""
+        return u.path, val
+
+    def get(self, url, **kw):
+        class R:
+            status_code = 200
+            text = ""
+        r = R()
+        path, val = self._get(url)
+        if path == "/search":
+            r.text = f"<p>You searched for: {val}</p>"
+        elif path == "/item":
+            if "'" in val:
+                r.status_code = 500
+                r.text = ("SQL syntax error near '' check the manual that "
+                          "corresponds to your MySQL server version")
+            else:
+                r.text = f"<p>Item {val}</p>"
+        elif path == "/user":
+            if "AND 1=2" in val or "AND '1'='2" in val:
+                r.text = "<p>No users found</p>"
+            else:
+                r.text = f"<p>admin user, id {val}</p>"
+        else:
+            r.text = f"<p>row {val}</p>"
+        return r
+
+
+class TestVulnScan(unittest.TestCase):
+    def setUp(self):
+        from pathfinder import (inject_param, find_params, check_xss,
+                                check_sqli_error, check_sqli_boolean,
+                                check_sqli_time)
+        self.inject_param = inject_param
+        self.find_params = find_params
+        self.check_xss = check_xss
+        self.check_sqli_error = check_sqli_error
+        self.check_sqli_boolean = check_sqli_boolean
+        self.check_sqli_time = check_sqli_time
+        self.s = FakeVulnSession()
+
+    def test_inject_param_replaces(self):
+        self.assertEqual(
+            self.inject_param("http://x/item?id=1", "id", "2"),
+            "http://x/item?id=2")
+
+    def test_inject_param_creates(self):
+        self.assertEqual(
+            self.inject_param("http://x/search", "q", "hi"),
+            "http://x/search?q=hi")
+
+    def test_xss_reflected(self):
+        self.assertEqual(
+            self.check_xss(self.s, "http://x/search", "q", "GET"),
+            "<script>alert(1)</script>")
+
+    def test_xss_encoded_not_flagged(self):
+        class SafeSession(FakeVulnSession):
+            def get(self, url, **kw):
+                import urllib.parse
+                import html
+                class R:
+                    status_code = 200
+                r = R()
+                q = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)
+                val = html.escape(q.get("q", [""])[0]) if q else ""
+                r.text = f"<p>{val}</p>"
+                return r
+        self.assertIsNone(self.check_xss(SafeSession(), "http://x/search", "q", "GET"))
+
+    def test_sqli_error_mysql(self):
+        self.assertEqual(
+            self.check_sqli_error(self.s, "http://x/item", "id", "GET"),
+            "MySQL")
+
+    def test_sqli_error_clean(self):
+        self.assertIsNone(self.check_sqli_error(self.s, "http://x/user", "id", "GET"))
+
+    def test_sqli_boolean(self):
+        self.assertEqual(
+            self.check_sqli_boolean(self.s, "http://x/user", "id", "GET", "1"),
+            "boolean-blind")
+
+    def test_sqli_boolean_reflected_fp_avoided(self):
+        self.assertIsNone(
+            self.check_sqli_boolean(self.s, "http://x/plain", "id", "GET", "1"))
+
+    def test_find_params_forms_and_links(self):
+        from pathfinder import find_params
+        class R:
+            status_code = 200
+            text = ("<form action='/login' method='POST'>"
+                    "<input name='username'><input type='submit'>"
+                    "</form>"
+                    "<a href='/item?id=1'>item</a>")
+        class S:
+            def get(self, url, **kw):
+                return R()
+        params = find_params("http://x", [("/", 200, "?", "")], S())
+        self.assertIn(("http://x/item", "id", "GET"), [(u, p, m) for u, p, m, v in params])
+        self.assertIn(("http://x/login", "username", "POST"), [(u, p, m) for u, p, m, v in params])
+
+
 if __name__ == "__main__":
     unittest.main()
