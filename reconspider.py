@@ -17,6 +17,7 @@ import argparse
 import ipaddress
 import json
 import re
+import shutil
 import socket
 import sys
 import time
@@ -33,7 +34,7 @@ except ImportError:
     sys.exit("[-] Missing dependency: pip install requests")
 
 PROG = "reconspider"
-VERSION = "0.7.0"
+VERSION = "0.8.0"
 UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0"
 
 # ----------------------------------------------------------- tech stacks
@@ -351,13 +352,19 @@ def detect_404(base_url, session):
         return None
 
 
-def dork_search(base_url, domain):
-    """Use search engines to find indexed pages on the target."""
+def dork_search(base_url, domain, lightweight=True):
+    """Use search engines to find indexed pages on the target.
+
+    lightweight=True (default): Brave only, single page, quick timeout —
+    fails silently and adds ~5s. lightweight=False: full Google + Brave sweep.
+    """
     paths = set()
     searchers = [
-        ("https://www.google.com/search?q=site:{d}&num=50&start={n}", range(0, 150, 50)),
         ("https://search.brave.com/search?q=site:{d}&source=web", [0]),
     ]
+    if not lightweight:
+        searchers.append(("https://www.google.com/search?q=site:{d}&num=50&start={n}",
+                          list(range(0, 150, 50))))
     for url_template, offsets in searchers:
         for start in offsets:
             try:
@@ -523,12 +530,17 @@ class Pathfinder:
         self.crawl_count = 0
         self._crawled = set()
         self._dork = False
+        self._dork_full = False
         self._scan_ports = False
         self._no_dedup = False
         self._no_title = False
         self._vuln = False
         self._login = False
-        self._nmap = False
+        self._no_vuln = False
+        self._no_login = False
+        self._no_nmap = False
+        self._no_dork = False
+        self._found_login_form = False
         self._custom_xss = []
         self.not_found = None
         self.open_services = []
@@ -572,6 +584,9 @@ class Pathfinder:
         if not r:
             return set()
         html = r.text
+        if (not self._found_login_form
+                and re.search(r'<input\b[^>]*type=["\']password["\']', html, re.I)):
+            self._found_login_form = True
         links = extract_links(html, self.base_url + path)
         # also check linked JS files
         js_urls = re.findall(r'src=["\']([^"\']+\.js[^"\']*)', html)
@@ -614,8 +629,10 @@ class Pathfinder:
         # Phase 3: Search engine dorking
         domain = urllib.parse.urlparse(self.base_url).hostname
         if getattr(self, '_dork', False) and domain:
-            print("[*] Phase 2a: Search engine dorking...")
-            dork_paths = dork_search(self.base_url, domain)
+            mode = "full" if getattr(self, '_dork_full', False) else "lightweight"
+            print(f"[*] Phase 2a: Search engine dorking ({mode})...")
+            dork_paths = dork_search(self.base_url, domain,
+                                     lightweight=not getattr(self, '_dork_full', False))
             seeds |= dork_paths
             print(f"[+] {len(dork_paths)} paths from search engines")
 
@@ -685,8 +702,10 @@ class Pathfinder:
 
         # Phase 10: Open service scan (always runs top ports)
         open_services = []
-        if getattr(self, '_nmap', False):
-            print("[*] Phase 8: Running nmap scans...")
+        use_nmap = (not getattr(self, '_no_nmap', False)
+                    and shutil.which("nmap") is not None)
+        if use_nmap:
+            print("[*] Phase 8: Running nmap scans (auto-detected on PATH)...")
             host = urllib.parse.urlparse(self.base_url).hostname
             quick = run_nmap(host, "quick")
             print(f"    quick scan: {len(quick)} open ports")
@@ -731,9 +750,9 @@ class Pathfinder:
                 if len(items) >= 5 and size != "?":
                     print(f"[!] SPA catch-all: {len(items)} paths return same size ({size}b) — marking as noisy")
 
-        # Phase 13: Sensitive file check
+        # Phase 11: Sensitive file check
         self.sensitive = []
-        print("[*] Phase 8: Checking for exposed sensitive files...")
+        print("[*] Phase 9: Checking for exposed sensitive files...")
         self.sensitive = check_sensitive_files(self.base_url, self.session,
                                                self.not_found, self._throttle, self._count)
         if self.sensitive:
@@ -743,13 +762,29 @@ class Pathfinder:
         else:
             print("[+] No sensitive files detected")
 
-        # Phase 13: Vulnerability detection
+        # Phase 12: Vulnerability detection (auto-runs when a reason exists)
         self.vulns = []
-        if getattr(self, '_vuln', False):
-            print("[*] Phase 9: Scanning for XSS, SQLi, open redirect, SSRF...")
+        want_vuln = not getattr(self, '_no_vuln', False)
+        want_login = not getattr(self, '_no_login', False)
+        force_vuln = getattr(self, '_vuln', False)
+        force_login = getattr(self, '_login', False)
+        login_seen = getattr(self, '_found_login_form', False)
+
+        targets = []
+        if want_vuln:
+            targets = find_params(self.base_url, all_results, self.session,
+                                  self._throttle, self._count)
+            if targets:
+                print(f"[*] Phase 10: Auto-vuln scan — {len(targets)} injectable "
+                      f"params found (XSS, SQLi, redirect, SSRF)")
+            elif force_vuln:
+                print("[*] Phase 10: Forced vuln scan (no params auto-detected)")
+
+        if want_vuln and (targets or force_vuln):
             self.vulns = detect_vulns(self.base_url, all_results, self.session,
                                       self._throttle, self._count,
-                                      custom_xss=getattr(self, '_custom_xss', []))
+                                      custom_xss=getattr(self, '_custom_xss', []),
+                                      targets=targets)
             if self.vulns:
                 print(f"[+] {len(self.vulns)} potential vulnerabilities found")
                 for v in self.vulns:
@@ -757,6 +792,23 @@ class Pathfinder:
                           f"({v['detail']})")
             else:
                 print("[+] No vulnerabilities detected")
+
+        if want_login and (login_seen or force_login):
+            print("[*] Phase 10: Testing login forms for default credentials...")
+            extra = [p for p, s, _, _ in all_results if s == 200]
+            for login in check_login_forms(self.base_url, self.session,
+                                           self._throttle, self._count,
+                                           extra_pages=extra):
+                self.vulns.append({
+                    "type": "DEFAULT-CREDS", "url": login["url"],
+                    "param": login["user_field"], "method": "POST",
+                    "confirmed": True,
+                    "detail": f"default credentials: {login['user']}:{login['pass']}"})
+            creds = [v for v in self.vulns if v["type"] == "DEFAULT-CREDS"]
+            if creds:
+                print(f"[+] {len(creds)} default-credential hits found")
+            else:
+                print("[+] No default credentials matched")
 
         self.open_services = open_services
         return all_results, sorted(tech)
@@ -1184,10 +1236,12 @@ DEFAULT_CREDS = [
 ]
 
 
-def check_login_forms(base_url, session, throttle=None, on_request=None):
-    """Crawl 200 pages, find login forms, test default credentials."""
+def check_login_forms(base_url, session, throttle=None, on_request=None, extra_pages=None):
+    """Find login forms on standard + discovered pages, test default credentials."""
     found = []
     pages = {"/", "/login", "/admin/login", "/signin", "/wp-login.php"}
+    if extra_pages:
+        pages |= set(extra_pages)
     for path in pages:
         full = base_url + path
         try:
@@ -1306,10 +1360,16 @@ def _check_sensitive(url, session, not_found, throttle, on_request):
 
 
 def detect_vulns(base_url, results, session, throttle=None, on_request=None,
-                  custom_xss=None):
-    """Run XSS, SQLi, open redirect, SSRF checks. Returns list."""
+                  custom_xss=None, targets=None):
+    """Run XSS, SQLi, open redirect, SSRF checks. Returns list.
+
+    targets: precomputed find_params() output; when None it is derived from
+    results internally.
+    """
     vulns = []
-    for t in find_params(base_url, results, session, throttle, on_request):
+    if targets is None:
+        targets = find_params(base_url, results, session, throttle, on_request)
+    for t in targets:
         url, param, method, value = t["url"], t["param"], t["method"], t["value"]
         kw = dict(throttle=throttle, on_request=on_request, static=t["static"])
 
@@ -1373,13 +1433,6 @@ def detect_vulns(base_url, results, session, throttle=None, on_request=None,
                 "type": "SSRF", "url": url, "param": param, "method": method,
                 "confirmed": True,
                 "detail": f"internal URL accepted: {name} ({target})"})
-
-    # login form default creds
-    for login in check_login_forms(base_url, session, throttle, on_request):
-        vulns.append({
-            "type": "DEFAULT-CREDS", "url": login["url"], "param": login["user_field"],
-            "method": "POST", "confirmed": True,
-            "detail": f"default credentials: {login['user']}:{login['pass']}"})
 
     vulns.sort(key=lambda v: (
         {"DEFAULT-CREDS": 0, "SQLi": 1, "SSRF": 2, "REDIRECT": 3, "XSS": 4}.get(v["type"], 5),
@@ -1527,17 +1580,26 @@ def main():
     parser.add_argument("-v", "--verbose", action="store_true",
                         help="show all status codes (default: only 200/403)")
     parser.add_argument("--dork", action="store_true",
-                        help="use search engines to find indexed pages")
+                        help="full search-engine dorking (lightweight Brave "
+                             "dork auto-runs by default)")
     parser.add_argument("--scan-ports", action="store_true",
-                        help="full TCP port scan (top ports always run)")
-    parser.add_argument("--nmap", action="store_true",
-                        help="use nmap for port scanning (requires nmap installed)")
+                        help="full TCP port scan (top ports always auto-run)")
+    parser.add_argument("--no-nmap", action="store_true",
+                        help="never use nmap — always use the built-in scanner")
+    parser.add_argument("--no-dork", action="store_true",
+                        help="disable auto dorking entirely")
     parser.add_argument("--no-dedup", action="store_true",
                         help="disable SPA catch-all filtering")
     parser.add_argument("--vuln", action="store_true",
-                        help="scan discovered params for XSS, SQLi, open redirect, SSRF")
+                        help="force vuln scan even if no injectable params detected "
+                             "(auto-runs by default when params exist)")
     parser.add_argument("--login", action="store_true",
-                        help="test login forms for default credentials")
+                        help="force default-credential testing even if no login form "
+                             "detected (auto-runs by default)")
+    parser.add_argument("--no-vuln", action="store_true",
+                        help="disable auto vuln scanning (XSS, SQLi, redirect, SSRF)")
+    parser.add_argument("--no-login", action="store_true",
+                        help="disable auto default-credential testing")
     parser.add_argument("--payloads", help="file with custom XSS payloads (one per line)")
     parser.add_argument("--no-title", action="store_true",
                         help="skip <title> lookups (fewer requests)")
@@ -1593,12 +1655,15 @@ def main():
 
     pf = Pathfinder(base_url, args.depth, args.threads, args.rate, args.timeout,
                     cookie=args.cookie, auth=args.auth, host_header=args.host)
-    pf._dork = args.dork
+    pf._dork = not args.no_dork
+    pf._dork_full = args.dork
     pf._scan_ports = args.scan_ports
-    pf._nmap = args.nmap
+    pf._no_nmap = args.no_nmap
     pf._no_dedup = args.no_dedup
     pf._no_title = args.no_title
-    pf._vuln = args.vuln or args.login
+    pf._no_vuln = args.no_vuln
+    pf._no_login = args.no_login
+    pf._vuln = args.vuln
     pf._login = args.login
     pf._custom_xss = load_custom_payloads(args.payloads) if args.payloads else []
 

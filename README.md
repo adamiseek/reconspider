@@ -32,10 +32,11 @@ every discovered path with common extensions and traversal patterns.
   `.php`, `.sql`, `.zip`, `.swp`, `~`, sibling files, parent directories
 - **Recursive directory exploitation** — expands found directories with
   nested path guesses up to a configurable depth
-- **Search dorking** (`--dork`) — queries search engines for indexed pages of
-  the target
-- **Open port scan** — top 26 ports always scanned automatically; `--scan-ports`
-  for full TCP scan; `--nmap` for nmap-powered scanning with service versions
+- **Search dorking** — lightweight Brave dorking auto-runs to find indexed
+  pages; `--dork` runs the full Google + Brave sweep
+- **Open port scan** — top 26 ports always scanned automatically; nmap is
+  auto-detected on the PATH and used when available (disable with `--no-nmap`);
+  `--scan-ports` for the full TCP scan
 - **Banner grabbing** — grabs service banners on open ports for version detection
   (SSH, FTP, SMTP, HTTP, MySQL, etc.)
 - **Sensitive file detection** — checks 80+ paths across 8 categories:
@@ -43,12 +44,15 @@ every discovered path with common extensions and traversal patterns.
   (`wp-config.php.bak`, `settings.py`), backup (`dump.sql`, `backup.zip`),
   ssh (`.ssh/id_rsa`), debug (`phpinfo.php`, `server-status`), logs
   (`access.log`, `debug.log`), and source (`README.md`, `Dockerfile`)
-- **Vulnerability detection** (`--vuln`) — finds parameters from query links
-  and forms (POST + CSRF-token aware), then tests for reflected **XSS**
+- **Auto vulnerability detection** — no flag needed: when the crawl finds
+  query-string params or forms it automatically tests for reflected **XSS**
   (tag/attribute/script contexts), **SQLi** (error-based, boolean-blind,
   UNION-based, time-based), **open redirect** (Location header reflection),
-  **SSRF** (internal URL acceptance), and **default credentials** on login
-  forms. Findings are **confirmed** with multiple independent payloads
+  and **SSRF** (internal URL acceptance). Targets with no params skip the phase
+  entirely. Findings are **confirmed** with multiple independent payloads
+- **Auto default-credential testing** — when a login form (password field) is
+  discovered during the crawl, the tool automatically tests **default
+  credentials** (`admin:admin`, `root:root`, etc.). Disable with `--no-login`
 - **Custom payloads** (`--payloads file.txt`) — add your own XSS payloads
   to the built-in set
 - **HTML report** (`--html report.html`) — generates a styled, self-contained
@@ -63,6 +67,7 @@ every discovered path with common extensions and traversal patterns.
 
 ```sh
 # basic scan — that's all you need
+# auto-detects: dorking, nmap, vuln scan (XSS/SQLi/redirect/SSRF), default creds
 python3 reconspider.py -u https://example.com
 
 # scan by IP — reconspider reverse-resolves and prints the domain
@@ -77,8 +82,11 @@ python3 reconspider.py -u https://example.com -r 2
 # show all status codes (default: only 200/403)
 python3 reconspider.py -u https://example.com -v
 
-# extra discovery: search-engine dorking + port scan
-python3 reconspider.py -u https://example.com --dork --scan-ports
+# full search-engine dorking (lightweight Brave dork auto-runs by default)
+python3 reconspider.py -u https://example.com --dork
+
+# full TCP port scan (top ports always auto-run)
+python3 reconspider.py -u https://example.com --scan-ports
 
 # disable SPA catch-all dedup (if the filter is hiding real content)
 python3 reconspider.py -u https://example.com --no-dedup
@@ -89,17 +97,17 @@ python3 reconspider.py -u https://example.com --cookie "sessionid=abc123" --auth
 # scan IPs of virtual-hosted sites (Host header override)
 python3 reconspider.py -u http://1.2.3.4 --host example.com
 
-# vulnerability scan: XSS, SQLi, open redirect, SSRF, default creds
-python3 reconspider.py -u https://example.com --vuln
+# opt out of the auto phases (vuln scan, default creds, nmap, dorking)
+python3 reconspider.py -u https://example.com --no-vuln --no-login --no-nmap --no-dork
 
-# login form default credential testing
-python3 reconspider.py -u https://example.com --login
+# force a vuln / default-creds sweep even if nothing was auto-detected
+python3 reconspider.py -u https://example.com --vuln --login
 
 # add custom XSS payloads from file
-python3 reconspider.py -u https://example.com --vuln --payloads my_payloads.txt
+python3 reconspider.py -u https://example.com --payloads my_payloads.txt
 
 # generate HTML report
-python3 reconspider.py -u https://example.com --vuln --html report.html
+python3 reconspider.py -u https://example.com --html report.html
 
 # skip <title> lookups (fewer requests)
 python3 reconspider.py -u https://example.com --no-title
@@ -118,12 +126,15 @@ python3 reconspider.py -u https://example.com --json -o report.json
 | `-r, --rate` | 10 | Requests per second (0 = unlimited) |
 | `--timeout` | 8 | Per-request timeout in seconds |
 | `-v, --verbose` | off | Show all status codes (default: only 200/403) |
-| `--dork` | off | Search engines to find indexed pages |
-| `--scan-ports` | off | Full TCP port scan (top ports always run) |
-| `--nmap` | off | Use nmap for port scanning (requires nmap installed) |
+| `--dork` | off | Full Google + Brave dorking (lightweight Brave dork auto-runs) |
+| `--scan-ports` | off | Full TCP port scan (top ports always auto-run) |
+| `--no-nmap` | off | Never use nmap — always use the built-in scanner |
+| `--no-dork` | off | Disable auto dorking entirely |
 | `--no-dedup` | off | Disable SPA catch-all filtering |
-| `--vuln` | off | Scan discovered params for XSS, SQLi, open redirect, SSRF |
-| `--login` | off | Test login forms for default credentials |
+| `--vuln` | off | Force vuln scan even if no injectable params detected (auto-runs by default when params exist) |
+| `--login` | off | Force default-credential testing even if no login form detected (auto-runs by default) |
+| `--no-vuln` | off | Disable auto vuln scanning (XSS, SQLi, redirect, SSRF) |
+| `--no-login` | off | Disable auto default-credential testing |
 | `--payloads` | — | File with custom XSS payloads (one per line) |
 | `--no-title` | off | Skip `<title>` lookups (fewer requests) |
 | `--cookie` | — | Session cookie(s), e.g. `sessionid=abc123; theme=dark` |
@@ -134,7 +145,8 @@ python3 reconspider.py -u https://example.com --json -o report.json
 | `-o, --output` | `reconspider-report.json` | JSON report output file |
 
 Default settings (depth 3, 10 threads, 10 req/s) are tuned for a quick but
-useful scan — just pass `-u` and go.
+useful scan — just pass `-u` and go. The expensive phases auto-trigger only
+when the scan finds a reason to run them (params, login forms, nmap present).
 
 ## How it works
 
@@ -150,11 +162,15 @@ useful scan — just pass `-u` and go.
 6. **Mutate** — takes every discovered path and creates variants with different
    extensions and sibling files
 7. **Check** — requests all candidates, reports status codes and page titles
-8. **Vuln scan** (`--vuln`) — collects parameters from query links and forms
-   (carrying CSRF tokens), tests each for reflected XSS, SQLi
-   (error / boolean / UNION / time), open redirect, SSRF, and default
-   credentials on login forms — confirms findings with independent payloads
-9. **Extras** — optional search dorking and open port scan
+8. **Vuln scan** — auto-triggered: collects parameters from query links and
+   forms (carrying CSRF tokens), and when any exist tests each for reflected
+   XSS, SQLi (error / boolean / UNION / time), open redirect, and SSRF —
+   confirming findings with independent payloads. Targets with no params skip
+   this phase. Login forms (password fields) found during the crawl trigger
+   default-credential testing automatically
+9. **Extras** — lightweight Brave dorking auto-runs; nmap is auto-detected on
+   the PATH and preferred for the port scan; all opt-out via `--no-dork`,
+   `--no-nmap`, `--no-vuln`, `--no-login`
 
 ## Example output
 
@@ -174,7 +190,7 @@ useful scan — just pass `-u` and go.
       /config.bak
       /backup.sql
 
-  [VULNERABILITIES]        (with --vuln)
+  [VULNERABILITIES]        (auto-detected — no flag needed)
     [DEFAULT-CREDS] http://host/admin/login (default credentials: admin:admin)
     [SQLi]           http://host/item?id= (error-based (MySQL, 5 probes))
     [SQLi]           http://host/union?id= (UNION-based (2 columns))

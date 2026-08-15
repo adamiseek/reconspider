@@ -383,5 +383,70 @@ class TestVulnScan(unittest.TestCase):
         self.assertEqual(payloads[0], ("custom", "<p onclick=alert(1)>x</p>"))
 
 
+class TestAutoDetect(unittest.TestCase):
+    def test_auto_detect_defaults(self):
+        from reconspider import Pathfinder
+        pf = Pathfinder("https://example.com")
+        self.assertFalse(pf._no_vuln)
+        self.assertFalse(pf._no_login)
+        self.assertFalse(pf._no_nmap)
+        self.assertFalse(pf._found_login_form)
+        self.assertFalse(pf._dork_full)
+
+    def test_discover_detects_login_form(self):
+        from reconspider import Pathfinder
+        class FakeResp:
+            text = ("<html><form action='/login' method='post'>"
+                    "<input name='user'><input type='password' name='pass'>"
+                    "</form></html>")
+        pf = Pathfinder("https://example.com")
+        pf._get = lambda path: FakeResp()
+        pf.discover_from_page("/")
+        self.assertTrue(pf._found_login_form)
+
+    def test_discover_no_login_form(self):
+        from reconspider import Pathfinder
+        class FakeResp:
+            text = "<html><p>no forms here</p></html>"
+        pf = Pathfinder("https://example.com")
+        pf._get = lambda path: FakeResp()
+        pf.discover_from_page("/")
+        self.assertFalse(pf._found_login_form)
+
+    def test_detect_vulns_accepts_pretargets(self):
+        from reconspider import detect_vulns
+        targets = [{"url": "http://x/search", "param": "q", "method": "GET",
+                    "value": "hi", "static": {}}]
+        vulns = detect_vulns("http://x", [("/search", 200, "?", "")],
+                             FakeVulnSession(), targets=targets)
+        types = [v["type"] for v in vulns]
+        self.assertIn("XSS", types)
+        self.assertNotIn("DEFAULT-CREDS", types)
+
+    def test_check_login_forms_extra_pages(self):
+        from reconspider import check_login_forms
+        class R:
+            status_code = 200
+            text = ("<form method='POST' action='/custom/login'>"
+                    "<input name='username'><input type='password' name='password'>"
+                    "<input type='submit'></form>")
+        class S:
+            def get(self, url, **kw):
+                return R()
+            def post(self, url, data={}, **kw):
+                class R2:
+                    status_code = 200
+                    text = ""
+                r2 = R2()
+                if data.get("username") == "admin" and data.get("password") == "admin":
+                    r2.text = "<p>Welcome admin</p>"
+                else:
+                    r2.text = "<p>Invalid</p>"
+                return r2
+        result = check_login_forms("http://x", S(), extra_pages=["/custom/login"])
+        self.assertTrue(len(result) > 0)
+        self.assertIn("http://x/custom/login", [r["url"] for r in result])
+
+
 if __name__ == "__main__":
     unittest.main()
